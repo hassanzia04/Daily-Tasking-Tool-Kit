@@ -1,0 +1,56 @@
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background-color: #111827;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+/* Amber highlight for same-day reload rows */
+.highlight-reload td {
+  background-color: rgba(245, 158, 11, 0.12) !important;
+  border-left: 3px solid #F59E0B !important;
+}
+
+/* Ant Design table dark overrides */
+.ant-table {
+  background: #1F2937 !important;
+}
+
+.ant-table-thead > tr > th {
+  background: #374151 !important;
+  color: #9CA3AF !important;
+  font-size: 11px !important;
+  text-transform: uppercase !important;
+  letter-spacing: 0.05em !important;
+  border-bottom: 1px solid #374151 !important;
+}
+
+.ant-table-tbody > tr > td {
+  border-bottom: 1px solid #1F2937 !important;
+}
+
+.ant-table-tbody > tr:hover > td {
+  background: #374151 !important;
+}
+
+/* Scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #111827;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #374151;
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #4B5563;
+}

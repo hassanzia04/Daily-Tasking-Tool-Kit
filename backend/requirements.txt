@@ -1,0 +1,8 @@
+Django>=4.2,<5.0
+djangorestframework>=3.14
+django-cors-headers>=4.0
+django-environ>=0.11
+psycopg2-binary>=2.9
+Pillow>=10.0
+gunicorn>=21.0
+anthropic>=0.25.0

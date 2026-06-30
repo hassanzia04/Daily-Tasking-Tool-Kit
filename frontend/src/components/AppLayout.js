@@ -1,0 +1,390 @@
+import React, { useState } from "react";
+import { Layout, Typography, Space, Button, Dropdown, Tooltip, Modal, Form, Input, message } from "antd";
+import {
+  CarOutlined,
+  TeamOutlined,
+  ProjectOutlined,
+  ToolOutlined,
+  FileTextOutlined,
+  ScheduleOutlined,
+  UserOutlined,
+  LogoutOutlined,
+  DownOutlined,
+  BarChartOutlined,
+  LockOutlined,
+  SettingOutlined,
+} from "@ant-design/icons";
+import { useNavigate, useLocation, Outlet } from "react-router-dom";
+import { useAuth } from "../context/AuthContext";
+import { colors } from "../theme";
+import api from "../api/axios";
+
+const { Header, Content, Footer } = Layout;
+const { Text } = Typography;
+
+const mastersItems = [
+  { key: "/masters/vehicles", icon: <CarOutlined />, label: "Vehicles" },
+  { key: "/masters/drivers", icon: <TeamOutlined />, label: "Drivers" },
+  { key: "/masters/customers", icon: <ProjectOutlined />, label: "Customers" },
+  {
+    key: "/masters/projects",
+    icon: <FileTextOutlined />,
+    label: "Projects & Routes",
+  },
+  {
+    key: "/masters/subcontractors",
+    icon: <TeamOutlined />,
+    label: "Subcontractors",
+  },
+  { key: "/masters/workshops", icon: <ToolOutlined />, label: "Workshops" },
+  {
+    key: "/masters/nationalities",
+    icon: <TeamOutlined />,
+    label: "Nationalities",
+  },
+  {
+    key: "/masters/configs",
+    icon: <ScheduleOutlined />,
+    label: "Vehicle Types",
+  },
+];
+
+const operationsItems = [
+  { key: "/operations/trips", icon: <CarOutlined />, label: "Trip Log" },
+  {
+    key: "/operations/maintenance",
+    icon: <ToolOutlined />,
+    label: "Maintenance",
+  },
+  {
+    key: "/operations/attendance",
+    icon: <ScheduleOutlined />,
+    label: "Driver Attendance",
+  },
+];
+
+// Active nav tab button style
+const navTabStyle = (active, primaryColor, textSecondary) => ({
+  color: active ? primaryColor : textSecondary,
+  fontWeight: active ? 700 : 400,
+  borderBottom: active ? `2px solid ${primaryColor}` : "2px solid transparent",
+  borderRadius: 0,
+  padding: "0 14px",
+  height: 56,
+  fontSize: 12,
+  letterSpacing: "0.06em",
+});
+
+const AppLayout = () => {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const { user, logout } = useAuth();
+  const [pwModalOpen, setPwModalOpen] = useState(false);
+  const [pwLoading, setPwLoading] = useState(false);
+  const [pwForm] = Form.useForm();
+
+  const isMasters = location.pathname.startsWith("/masters");
+  const isOperations = location.pathname.startsWith("/operations");
+  const isReports = location.pathname.startsWith("/reports");
+  const isAdmin = location.pathname.startsWith("/admin");
+
+  const handleChangePassword = async (values) => {
+    setPwLoading(true);
+    try {
+      const res = await api.post('/auth/change-password/', {
+        current_password: values.current_password,
+        new_password: values.new_password,
+      });
+      localStorage.setItem('token', res.data.token);
+      message.success('Password changed successfully.');
+      setPwModalOpen(false);
+      pwForm.resetFields();
+    } catch (err) {
+      message.error(err.response?.data?.error || 'Failed to change password.');
+    } finally {
+      setPwLoading(false);
+    }
+  };
+
+  const userMenuItems = [
+    {
+      key: "change-password",
+      icon: <LockOutlined />,
+      label: "Change Password",
+      onClick: () => setPwModalOpen(true),
+    },
+    { type: 'divider' },
+    {
+      key: "logout",
+      icon: <LogoutOutlined />,
+      label: "Sign Out",
+      danger: true,
+      onClick: async () => {
+        await logout();
+        navigate("/login");
+      },
+    },
+  ];
+
+  return (
+    <Layout style={{ minHeight: "100vh", background: colors.bgBase }}>
+      {/* ── Header ─────────────────────────────────────────────────────────── */}
+      <Header
+        style={{
+          background: colors.bgContainer,
+          borderBottom: `1px solid ${colors.border}`,
+          padding: "0 24px",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          height: 56,
+          position: "sticky",
+          top: 0,
+          zIndex: 100,
+        }}
+      >
+        {/* Left — Brand + Nav */}
+        <Space size={24} align="center">
+          {/* Brand: logo + App name */}
+          <Space
+            size={0}
+            align="center"
+            style={{ cursor: "pointer", gap: 0 }}
+            onClick={() => navigate("/operations/trips")}
+          >
+            {/* App name */}
+            <div
+              style={{
+                background: colors.primary,
+                borderRadius: "6px",
+                padding: "0 12px",
+                height: 36,
+                display: "flex",
+                alignItems: "center",
+              }}
+            >
+              <Text
+                style={{
+                  color: colors.bgBase,
+                  fontWeight: 800,
+                  fontSize: 12,
+                  letterSpacing: "0.06em",
+                  textTransform: "uppercase",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                Daily Tasking Tool Kit
+              </Text>
+            </div>
+          </Space>
+
+          {/* Divider */}
+          <div style={{ width: 1, height: 24, background: colors.border }} />
+
+          {/* Top nav tabs */}
+          <Space size={0}>
+            <Button
+              type="text"
+              onClick={() => navigate("/masters/vehicles")}
+              style={navTabStyle(
+                isMasters,
+                colors.primary,
+                colors.textSecondary,
+              )}
+            >
+              MASTERS
+            </Button>
+            <Button
+              type="text"
+              onClick={() => navigate("/operations/trips")}
+              style={navTabStyle(
+                isOperations,
+                colors.primary,
+                colors.textSecondary,
+              )}
+            >
+              OPERATIONS
+            </Button>
+            <Button
+              type="text"
+              icon={<BarChartOutlined />}
+              onClick={() => navigate("/reports")}
+              style={navTabStyle(
+                isReports,
+                colors.primary,
+                colors.textSecondary,
+              )}
+            >
+              REPORTS
+            </Button>
+            {user?.is_superuser && (
+              <Button
+                type="text"
+                icon={<SettingOutlined />}
+                onClick={() => navigate("/admin")}
+                style={navTabStyle(
+                  isAdmin,
+                  colors.primary,
+                  colors.textSecondary,
+                )}
+              >
+                ADMIN
+              </Button>
+            )}
+          </Space>
+
+          {/* Sub-nav — Masters */}
+          {isMasters && (
+            <>
+              <div
+                style={{ width: 1, height: 20, background: colors.border }}
+              />
+              <Space size={2}>
+                {mastersItems.map((item) => (
+                  <Button
+                    key={item.key}
+                    type="text"
+                    icon={item.icon}
+                    onClick={() => navigate(item.key)}
+                    style={{
+                      color:
+                        location.pathname === item.key
+                          ? colors.primary
+                          : colors.textSecondary,
+                      fontSize: 12,
+                      height: 32,
+                    }}
+                  >
+                    {item.label}
+                  </Button>
+                ))}
+              </Space>
+            </>
+          )}
+
+          {/* Sub-nav — Operations */}
+          {isOperations && (
+            <>
+              <div
+                style={{ width: 1, height: 20, background: colors.border }}
+              />
+              <Space size={2}>
+                {operationsItems.map((item) => (
+                  <Button
+                    key={item.key}
+                    type="text"
+                    icon={item.icon}
+                    onClick={() => navigate(item.key)}
+                    style={{
+                      color:
+                        location.pathname === item.key
+                          ? colors.primary
+                          : colors.textSecondary,
+                      fontSize: 12,
+                      height: 32,
+                    }}
+                  >
+                    {item.label}
+                  </Button>
+                ))}
+              </Space>
+            </>
+          )}
+        </Space>
+
+        {/* Right — User menu */}
+        <Dropdown menu={{ items: userMenuItems }} placement="bottomRight">
+          <Space style={{ cursor: "pointer" }}>
+            <div
+              style={{
+                width: 30,
+                height: 30,
+                background: colors.bgElevated,
+                borderRadius: "50%",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+            >
+              <UserOutlined
+                style={{ color: colors.textSecondary, fontSize: 14 }}
+              />
+            </div>
+            <Text style={{ color: colors.textSecondary, fontSize: 13 }}>
+              {user?.full_name || user?.username}
+            </Text>
+            <DownOutlined
+              style={{ color: colors.textSecondary, fontSize: 10 }}
+            />
+          </Space>
+        </Dropdown>
+      </Header>
+
+      {/* ── Main content ───────────────────────────────────────────────────── */}
+      <Content style={{ padding: "24px", background: colors.bgBase }}>
+        <Outlet />
+      </Content>
+
+      {/* ── Change Password Modal ──────────────────────────────────────────── */}
+      <Modal
+        title={<Space><LockOutlined style={{ color: colors.primary }} /><span style={{ color: colors.textPrimary }}>Change Password</span></Space>}
+        open={pwModalOpen}
+        onCancel={() => { setPwModalOpen(false); pwForm.resetFields(); }}
+        onOk={() => pwForm.submit()}
+        okText="Change Password"
+        confirmLoading={pwLoading}
+        okButtonProps={{ style: { background: colors.primary, borderColor: colors.primary, color: colors.bgBase } }}
+      >
+        <Form form={pwForm} layout="vertical" onFinish={handleChangePassword} style={{ marginTop: 16 }}>
+          <Form.Item name="current_password" label={<span style={{ color: colors.textSecondary }}>Current Password</span>} rules={[{ required: true, message: 'Required' }]}>
+            <Input.Password />
+          </Form.Item>
+          <Form.Item name="new_password" label={<span style={{ color: colors.textSecondary }}>New Password</span>} rules={[{ required: true, message: 'Required' }, { min: 8, message: 'Minimum 8 characters' }]}>
+            <Input.Password />
+          </Form.Item>
+          <Form.Item name="confirm_password" label={<span style={{ color: colors.textSecondary }}>Confirm New Password</span>}
+            rules={[{ required: true, message: 'Required' }, ({ getFieldValue }) => ({
+              validator(_, value) {
+                if (!value || getFieldValue('new_password') === value) return Promise.resolve();
+                return Promise.reject('Passwords do not match.');
+              },
+            })]}>
+            <Input.Password />
+          </Form.Item>
+        </Form>
+      </Modal>
+
+      {/* ── Footer ─────────────────────────────────────────────────────────── */}
+      <Footer
+        style={{
+          background: colors.bgContainer,
+          borderTop: `1px solid ${colors.border}`,
+          padding: "10px 24px",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+        }}
+      >
+        <Tooltip
+          title="Developed by Hassan Zia"
+          placement="top"
+          mouseEnterDelay={0.1}
+        >
+          <Text
+            style={{
+              color: colors.textSecondary,
+              fontSize: 11,
+              letterSpacing: "0.05em",
+              cursor: "default",
+              userSelect: "none",
+            }}
+          >
+            Daily Tasking Tool - V1.0-2026
+          </Text>
+        </Tooltip>
+      </Footer>
+    </Layout>
+  );
+};
+
+export default AppLayout;

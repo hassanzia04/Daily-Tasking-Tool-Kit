@@ -1,0 +1,136 @@
+from rest_framework import viewsets
+from rest_framework.decorators import action
+from rest_framework.response import Response
+from .models import VehicleMake, VehicleConfig, VehicleSubType, Vehicle, TruckTrailerPairing
+from .serializers import (
+    VehicleMakeSerializer, VehicleConfigSerializer, VehicleSubTypeSerializer,
+    VehicleSerializer, TruckTrailerPairingSerializer,
+)
+
+# For the firtst three (Make, Config, Subtype) vehiclemake.object taken from models and vehicle serializer taken from serializer to do the conversions.
+
+
+class VehicleMakeViewSet(viewsets.ModelViewSet):
+    queryset = VehicleMake.objects.all()
+    serializer_class = VehicleMakeSerializer
+# Below is used to filter the type (truck or trailer) from dropdowns in particular
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        vehicle_type = self.request.query_params.get('vehicle_type')
+        if vehicle_type:
+            queryset = queryset.filter(vehicle_type=vehicle_type)
+        return queryset
+
+
+class VehicleConfigViewSet(viewsets.ModelViewSet):
+    queryset = VehicleConfig.objects.all()
+    serializer_class = VehicleConfigSerializer
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        vehicle_type = self.request.query_params.get('vehicle_type')
+        if vehicle_type:
+            queryset = queryset.filter(vehicle_type=vehicle_type)
+        return queryset
+
+
+class VehicleSubTypeViewSet(viewsets.ModelViewSet):
+    queryset = VehicleSubType.objects.all()
+    serializer_class = VehicleSubTypeSerializer
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        vehicle_type = self.request.query_params.get('vehicle_type')
+        if vehicle_type:
+            queryset = queryset.filter(vehicle_type=vehicle_type)
+        return queryset
+
+
+class VehicleViewSet(viewsets.ModelViewSet):
+    # Select releated simplifies the SQL query to join all in one go
+    queryset = Vehicle.objects.select_related(
+        'make', 'config', 'sub_type').all()
+    serializer_class = VehicleSerializer
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        vehicle_type = self.request.query_params.get('type')
+        if vehicle_type:
+            queryset = queryset.filter(type=vehicle_type)
+        return queryset
+
+
+# Below Decorator and function for CSV Bulk uploads
+
+
+    @action(detail=False, methods=['post'])
+    def bulk(self, request):
+        rows = request.data
+        if not isinstance(rows, list):
+            return Response({'error': 'Expected a list'}, status=400)
+        created = 0
+        errors = []
+        for i, row in enumerate(rows):
+            row = dict(row)
+            # Accept both 'vehicle_type' (CSV template name) and 'type' (model field name)
+            raw = row.pop('vehicle_type', row.pop('type', '')).lower()
+            v_type = 'truck' if raw in ('truck', 'trucks') else 'trailer' if raw in (
+                'trailer', 'trailers') else raw
+            row['type'] = v_type
+            make_name = row.get('make', '')
+            if make_name:
+                try:
+                    make = VehicleMake.objects.get(
+                        name__iexact=make_name, vehicle_type=v_type)
+                    row['make'] = make.id
+                except VehicleMake.DoesNotExist:
+                    errors.append(
+                        {'row': i + 1, 'message': f'Make "{make_name}" not found for {v_type}'})
+                    continue
+            config_name = row.get('config', '')
+            if config_name:
+                try:
+                    config = VehicleConfig.objects.get(
+                        name__iexact=config_name, vehicle_type=v_type)
+                    row['config'] = config.id
+                except VehicleConfig.DoesNotExist:
+                    errors.append(
+                        {'row': i + 1, 'message': f'Config "{config_name}" not found for {v_type}'})
+                    continue
+            sub_name = row.get('sub_type', '')
+            if sub_name:
+                try:
+                    sub = VehicleSubType.objects.get(
+                        name__iexact=sub_name, vehicle_type=v_type)
+                    row['sub_type'] = sub.id
+                except VehicleSubType.DoesNotExist:
+                    errors.append(
+                        {'row': i + 1, 'message': f'Sub Type "{sub_name}" not found for {v_type}'})
+                    continue
+            else:
+                row.pop('sub_type', None)
+            if 'opal_certified' in row:
+                row['opal_certified'] = str(
+                    row['opal_certified']).lower() in ('true', '1', 'yes')
+            ser = VehicleSerializer(data=row)
+            if ser.is_valid():
+                ser.save()
+                created += 1
+            else:
+                errors.append({'row': i + 1, 'message': str(ser.errors)})
+        return Response({'created': created, 'errors': errors})
+
+
+# Use of select_related for joining truck trialer pairs
+class TruckTrailerPairingViewSet(viewsets.ModelViewSet):
+    queryset = TruckTrailerPairing.objects.select_related(
+        'truck', 'trailer').all()
+    serializer_class = TruckTrailerPairingSerializer
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        if self.request.query_params.get('active_only'):
+            # if unpaired is null pairing is active
+            queryset = queryset.filter(unpaired_date__isnull=True)
+        return queryset

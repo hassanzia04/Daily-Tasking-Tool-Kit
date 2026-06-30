@@ -1,0 +1,240 @@
+from rest_framework import serializers
+from django.db.models import Q
+from .models import Trip, Maintenance, Workshop, DriverAttendance, Subcontractor, SubcontractorTrip
+
+# Operations serializers contain heavy validation because they are the single enforcement
+# point for business rules — runs regardless of whether data comes from React, admin panel,
+# or bulk imports. Other app serializers only translate data with no business logic needed.
+
+
+class WorkshopSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Workshop
+        fields = '__all__'
+
+
+class TripSerializer(serializers.ModelSerializer):
+    truck_reg = serializers.CharField(source='truck.reg_no', read_only=True)
+    trailer_reg = serializers.SerializerMethodField()
+    driver_name = serializers.CharField(
+        source='driver.full_name', read_only=True)
+    project_name = serializers.CharField(source='project.name', read_only=True)
+    route_name = serializers.CharField(source='route.name', read_only=True)
+    customer_name = serializers.CharField(
+        source='project.customer.name', read_only=True)
+    logged_by_username = serializers.CharField(
+        source='logged_by.username', read_only=True)
+    effective_revenue = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Trip
+        fields = '__all__'
+        # Multiple read onlys (auto generated)
+        read_only_fields = ['trip_no', 'revenue',
+                            'pairing_mismatch', 'assignment_mismatch', 'logged_by']
+
+    def get_trailer_reg(self, obj):
+        return obj.trailer.reg_no if obj.trailer else None
+# Revenue calculation when trip is delivered
+
+    def get_effective_revenue(self, obj):
+        if obj.status == 'delivery':
+            return float(obj.revenue) * obj.count
+        return 0
+
+# The beautiful safeguards # Data is already trip input coming in JSON format
+    def validate(self, data):
+        from datetime import date as today_date
+        # Resolve values — fall back to existing instance for partial updates
+        date = data.get('date') or (self.instance and self.instance.date)
+        truck = data.get('truck') or (self.instance and self.instance.truck)
+        trailer = data.get('trailer') or (
+            self.instance and self.instance.trailer)
+        driver = data.get('driver') or (self.instance and self.instance.driver)
+
+        if not date:
+            return data
+
+        if date > today_date.today():
+            raise serializers.ValidationError(
+                {'date': 'Trip date cannot be in the future.'})
+
+        instance_pk = self.instance.pk if self.instance else None
+
+        if driver:
+            from apps.drivers.models import DriverLeave
+            on_leave = DriverLeave.objects.filter(
+                driver=driver, start_date__lte=date, end_date__gte=date
+            )
+            if on_leave.exists():
+                raise serializers.ValidationError(
+                    {'driver': f'{driver.full_name} is on annual leave on {date}.'}
+                )
+
+        if truck:
+            # Same truck on another trip the same day
+            dup = Trip.objects.filter(
+                date=date, truck=truck).exclude(pk=instance_pk)
+            if dup.exists():
+                # Allow if every existing trip on this date is delivered — truck is back at base
+                if dup.exclude(status='delivery').exists():
+                    raise serializers.ValidationError(
+                        {'truck': f'{truck.reg_no} is already on a trip on {date}.'}
+                    )
+            # Truck in maintenance on that date
+            in_maint = Maintenance.objects.filter(
+                vehicle=truck, vor_date__lte=date
+            ).filter(Q(fix_date__isnull=True) | Q(fix_date__gte=date))
+            if in_maint.exists():
+                raise serializers.ValidationError(
+                    {'truck': f'{truck.reg_no} is in maintenance on {date}.'}
+                )
+
+        if trailer:
+            # Same trailer on another trip the same day
+            dup = Trip.objects.filter(
+                date=date, trailer=trailer).exclude(pk=instance_pk)
+            if dup.exists():
+                if dup.exclude(status='delivery').exists():
+                    raise serializers.ValidationError(
+                        {'trailer': f'{trailer.reg_no} is already on a trip on {date}.'}
+                    )
+            # Trailer in maintenance on that date
+            in_maint = Maintenance.objects.filter(
+                vehicle=trailer, vor_date__lte=date
+            ).filter(Q(fix_date__isnull=True) | Q(fix_date__gte=date))
+            if in_maint.exists():
+                raise serializers.ValidationError(
+                    {'trailer': f'{trailer.reg_no} is in maintenance on {date}.'}
+                )
+
+        return data
+
+
+class MaintenanceSerializer(serializers.ModelSerializer):
+    vehicle_reg = serializers.CharField(
+        source='vehicle.reg_no', read_only=True)
+    vehicle_type = serializers.CharField(source='vehicle.type', read_only=True)
+    workshop_name = serializers.CharField(
+        source='workshop.name', read_only=True, allow_null=True, default=None)
+    is_active = serializers.SerializerMethodField()
+    days_in_maintenance = serializers.SerializerMethodField()
+
+    def get_is_active(self, obj):
+        return obj.fix_date is None
+
+    def get_days_in_maintenance(self, obj):
+        from datetime import date
+        end = obj.fix_date or date.today()
+        return (end - obj.vor_date).days + 1
+
+    class Meta:
+        model = Maintenance
+        fields = '__all__'
+        read_only_fields = ['repair_id']
+
+    def validate(self, data):
+        from datetime import date as today_date
+        vehicle = data.get('vehicle') or (
+            self.instance and self.instance.vehicle)
+        vor_date = data.get('vor_date') or (
+            self.instance and self.instance.vor_date)
+        fix_date = data.get('fix_date')
+
+        if vor_date and vor_date > today_date.today():
+            raise serializers.ValidationError(
+                {'vor_date': 'VOR date cannot be in the future.'})
+        if fix_date and fix_date > today_date.today():
+            raise serializers.ValidationError(
+                {'fix_date': 'Fix date cannot be in the future.'})
+
+        if not vehicle or not vor_date:
+            return data
+
+        instance_pk = self.instance.pk if self.instance else None
+
+        # Range-overlap check: maintenance [vor_date, fix_date or ∞] vs trip [date, offloading_date or ∞].
+        # Two ranges overlap when: trip_start <= maint_end AND trip_end >= maint_start.
+        #
+        # trip_end >= vor_date:
+        #   offloading_date >= vor_date  (delivered trip whose end falls inside or after maintenance start)
+        #   offloading_date is null       (trip still active — treat as open-ended)
+        trip_end_ok = Q(offloading_date__gte=vor_date) | Q(offloading_date__isnull=True)
+
+        if fix_date:
+            # trip_start <= fix_date
+            conflict_q = trip_end_ok & Q(date__lte=fix_date)
+        else:
+            # Open-ended maintenance: any trip whose end falls on or after vor_date conflicts
+            conflict_q = trip_end_ok
+
+        if vehicle.type == 'truck':
+            trip_conflict = Trip.objects.filter(Q(truck=vehicle) & conflict_q)
+        else:
+            trip_conflict = Trip.objects.filter(Q(trailer=vehicle) & conflict_q)
+
+        if trip_conflict.exists():
+            trip = trip_conflict.first()
+            trip_start = trip.date.strftime('%d %b %Y')
+            trip_end = trip.offloading_date.strftime('%d %b %Y') if trip.offloading_date else 'ongoing'
+            maint_end = fix_date.strftime('%d %b %Y') if fix_date else 'no end date'
+            raise serializers.ValidationError(
+                {'vehicle': (
+                    f'{vehicle.reg_no} has trip {trip.trip_no} running from {trip_start} to {trip_end}, '
+                    f'which overlaps with the maintenance period ({vor_date.strftime("%d %b %Y")} — {maint_end}). '
+                    f'Maintenance cannot be logged while the vehicle is on a trip.'
+                )}
+            )
+
+        # Vehicle already in maintenance on the VOR date
+        overlap = Maintenance.objects.filter(
+            vehicle=vehicle, vor_date__lte=vor_date
+        ).filter(
+            Q(fix_date__isnull=True) | Q(fix_date__gte=vor_date)
+        ).exclude(pk=instance_pk)
+
+        if overlap.exists():
+            raise serializers.ValidationError(
+                {'vehicle': f'{vehicle.reg_no} is already in maintenance on {vor_date}.'}
+            )
+
+        return data
+
+
+class DriverAttendanceSerializer(serializers.ModelSerializer):
+    driver_name = serializers.CharField(
+        source='driver.full_name', read_only=True)
+    status_display = serializers.CharField(
+        source='get_status_display', read_only=True)
+
+    class Meta:
+        model = DriverAttendance
+        fields = '__all__'
+        read_only_fields = ['logged_by']
+
+
+class SubcontractorSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Subcontractor
+        fields = '__all__'
+        read_only_fields = ['subcontractor_id']
+
+
+class SubcontractorTripSerializer(serializers.ModelSerializer):
+    subcontractor_name = serializers.CharField(
+        source='subcontractor.name', read_only=True)
+    project_name = serializers.CharField(source='project.name', read_only=True)
+    route_name = serializers.CharField(source='route.name', read_only=True)
+    customer_name = serializers.CharField(
+        source='project.customer.name', read_only=True)
+    effective_revenue = serializers.SerializerMethodField()
+
+    class Meta:
+        model = SubcontractorTrip
+        fields = '__all__'
+        read_only_fields = ['trip_no', 'revenue', 'logged_by']
+
+    def get_effective_revenue(self, obj):
+        if obj.status == 'delivery':
+            return float(obj.revenue) * obj.count
+        return 0
