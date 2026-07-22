@@ -837,7 +837,7 @@ class SendDailyReportEmailView(APIView):
         data = build_report_data(report_date)
         ai_summary = get_ai_summary(data)
         html = build_html_email(data, ai_summary, app_url)
-        subject = f'Daily Operations Report — {report_date.strftime("%d %b %Y")}'
+        subject = f'Transport Daily Operations Report — {report_date.strftime("%d %b %Y")}'
 
         send_mail(
             subject=subject,

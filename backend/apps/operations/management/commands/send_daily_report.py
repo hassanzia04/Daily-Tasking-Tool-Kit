@@ -536,7 +536,7 @@ class Command(BaseCommand):
         ai_summary = get_ai_summary(data)
 
         html = build_html_email(data, ai_summary, app_url)
-        subject = f'Daily Operations Report — {report_date.strftime("%d %b %Y")}'
+        subject = f'Transport Daily Operations Report — {report_date.strftime("%d %b %Y")}'
 
         self.stdout.write(f'Sending to {recipient_list}...')
         send_mail(
