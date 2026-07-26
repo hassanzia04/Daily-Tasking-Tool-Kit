@@ -259,14 +259,26 @@ const TripLogging = () => {
     const pageDate = selectedDate.format('YYYY-MM-DD');
     setSavedTrips(prev => prev.map(t => {
       if (t.id !== tripId) return t;
-      const extra = newStatus === 'delivery' ? { offloading_date: pageDate } : {};
-      return { ...t, status: newStatus, ...extra };
+      // Marking delivered defaults the offloading date to the day being viewed
+      // (keep any date the user already picked); leaving delivery clears it.
+      const offloading_date = newStatus === 'delivery' ? (t.offloading_date || pageDate) : null;
+      return { ...t, status: newStatus, offloading_date };
     }));
     setDirtyTrips(prev => {
+      const existing = savedTrips.find(t => t.id === tripId);
       const updates = { ...(prev[tripId] || {}), status: newStatus };
-      if (newStatus === 'delivery') updates.offloading_date = pageDate;
+      updates.offloading_date = newStatus === 'delivery'
+        ? (prev[tripId]?.offloading_date || existing?.offloading_date || pageDate)
+        : null;
       return { ...prev, [tripId]: updates };
     });
+  };
+
+  // Inline override of the offloading date on a delivered saved row
+  const handleOffloadingDateChange = (tripId, value) => {
+    const ds = value ? value.format('YYYY-MM-DD') : null;
+    setSavedTrips(prev => prev.map(t => t.id === tripId ? { ...t, offloading_date: ds } : t));
+    setDirtyTrips(prev => ({ ...prev, [tripId]: { ...(prev[tripId] || {}), offloading_date: ds } }));
   };
 
   // ── Subcon: status change → dirty ───────────────────────────────────────
@@ -274,14 +286,24 @@ const TripLogging = () => {
     const pageDate = selectedDate.format('YYYY-MM-DD');
     setSubconTrips(prev => prev.map(t => {
       if (t.id !== tripId) return t;
-      const extra = newStatus === 'delivery' ? { offloading_date: pageDate } : {};
-      return { ...t, status: newStatus, ...extra };
+      const offloading_date = newStatus === 'delivery' ? (t.offloading_date || pageDate) : null;
+      return { ...t, status: newStatus, offloading_date };
     }));
     setDirtySubcon(prev => {
+      const existing = subconTrips.find(t => t.id === tripId);
       const updates = { ...(prev[tripId] || {}), status: newStatus };
-      if (newStatus === 'delivery') updates.offloading_date = pageDate;
+      updates.offloading_date = newStatus === 'delivery'
+        ? (prev[tripId]?.offloading_date || existing?.offloading_date || pageDate)
+        : null;
       return { ...prev, [tripId]: updates };
     });
+  };
+
+  // Inline override of the offloading date on a delivered saved subcon row
+  const handleSubconOffloadingDateChange = (tripId, value) => {
+    const ds = value ? value.format('YYYY-MM-DD') : null;
+    setSubconTrips(prev => prev.map(t => t.id === tripId ? { ...t, offloading_date: ds } : t));
+    setDirtySubcon(prev => ({ ...prev, [tripId]: { ...(prev[tripId] || {}), offloading_date: ds } }));
   };
 
   // ── AMLS row edit mode ────────────────────────────────────────────────────
@@ -306,7 +328,9 @@ const TripLogging = () => {
         truck: copy.truck, trailer: copy.trailer || null, driver: copy.driver,
         project: copy.project, route: copy.route, status: copy.status,
         count: copy.count || 1, job_no: copy.job_no || '',
-        offloading_date: copy.offloading_date || null,
+        offloading_date: copy.status === 'delivery'
+          ? (copy.offloading_date || selectedDate.format('YYYY-MM-DD'))
+          : null,
       });
       cancelEditTrip(id);
       fetchTrips(selectedDate);
@@ -335,7 +359,10 @@ const TripLogging = () => {
       await updateSubconTrip(id, {
         subcontractor: copy.subcontractor, project: copy.project,
         route: copy.route, status: copy.status,
-        count: copy.count || 1, offloading_date: copy.offloading_date || null,
+        count: copy.count || 1,
+        offloading_date: copy.status === 'delivery'
+          ? (copy.offloading_date || selectedDate.format('YYYY-MM-DD'))
+          : null,
       });
       cancelEditSubcon(id);
       fetchTrips(selectedDate);
@@ -900,11 +927,24 @@ const TripLogging = () => {
       },
     },
     {
-      title: 'Offloading Date', width: 120,
+      title: 'Offloading Date', width: 140,
       sorter: (a, b) => (a.offloading_date || '').localeCompare(b.offloading_date || ''),
       render: (_, row) => {
-        if (row._isDraft || !row.offloading_date) return <Text style={{ color: colors.textSecondary }}>—</Text>;
-        return <Text style={{ color: colors.textSecondary, fontFamily: 'monospace', fontSize: 12 }}>{dayjs(row.offloading_date).format('DD/MM/YYYY')}</Text>;
+        const isEditing = editingTripIds.has(row.id);
+        const copy = editCopies[row.id];
+        if (isEditing) {
+          if (copy?.status !== 'delivery') return <Text style={{ color: colors.textSecondary }}>—</Text>;
+          return <DatePicker size="small" format="DD/MM/YYYY" allowClear={false} style={{ width: '100%' }}
+            value={copy?.offloading_date ? dayjs(copy.offloading_date) : selectedDate}
+            onChange={v => updateEditCopy(row.id, { offloading_date: v ? v.format('YYYY-MM-DD') : null })} />;
+        }
+        if (row._isDraft || row.status !== 'delivery') return <Text style={{ color: colors.textSecondary }}>—</Text>;
+        const dirty = dirtyTrips[row.id]?.offloading_date !== undefined;
+        return <DatePicker size="small" format="DD/MM/YYYY" allowClear={false}
+          value={row.offloading_date ? dayjs(row.offloading_date) : null}
+          onChange={v => handleOffloadingDateChange(row.id, v)}
+          variant={dirty ? 'outlined' : 'borderless'}
+          style={{ width: '100%', ...(dirty ? { borderColor: colors.amber } : {}) }} />;
       },
     },
     {
@@ -1066,11 +1106,24 @@ const TripLogging = () => {
       },
     },
     {
-      title: 'Offloading Date', width: 120,
+      title: 'Offloading Date', width: 140,
       sorter: (a, b) => (a.offloading_date || '').localeCompare(b.offloading_date || ''),
       render: (_, row) => {
-        if (row._isDraft || !row.offloading_date) return <Text style={{ color: colors.textSecondary }}>—</Text>;
-        return <Text style={{ color: colors.textSecondary, fontFamily: 'monospace', fontSize: 12 }}>{dayjs(row.offloading_date).format('DD/MM/YYYY')}</Text>;
+        const isEditing = editingSubconIds.has(row.id);
+        const copy = editSubconCopies[row.id];
+        if (isEditing) {
+          if (copy?.status !== 'delivery') return <Text style={{ color: colors.textSecondary }}>—</Text>;
+          return <DatePicker size="small" format="DD/MM/YYYY" allowClear={false} style={{ width: '100%' }}
+            value={copy?.offloading_date ? dayjs(copy.offloading_date) : selectedDate}
+            onChange={v => updateEditSubconCopy(row.id, { offloading_date: v ? v.format('YYYY-MM-DD') : null })} />;
+        }
+        if (row._isDraft || row.status !== 'delivery') return <Text style={{ color: colors.textSecondary }}>—</Text>;
+        const dirty = dirtySubcon[row.id]?.offloading_date !== undefined;
+        return <DatePicker size="small" format="DD/MM/YYYY" allowClear={false}
+          value={row.offloading_date ? dayjs(row.offloading_date) : null}
+          onChange={v => handleSubconOffloadingDateChange(row.id, v)}
+          variant={dirty ? 'outlined' : 'borderless'}
+          style={{ width: '100%', ...(dirty ? { borderColor: colors.amber } : {}) }} />;
       },
     },
     {

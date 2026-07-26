@@ -59,6 +59,16 @@ class TripSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(
                 {'date': 'Trip date cannot be in the future.'})
 
+        # Offloading (delivery) date sanity: never in the future, never before loading.
+        offloading_date = data.get('offloading_date')
+        if offloading_date:
+            if offloading_date > today_date.today():
+                raise serializers.ValidationError(
+                    {'offloading_date': 'Offloading date cannot be in the future.'})
+            if offloading_date < date:
+                raise serializers.ValidationError(
+                    {'offloading_date': 'Offloading date cannot be before the loading date.'})
+
         instance_pk = self.instance.pk if self.instance else None
 
         if driver:
@@ -238,3 +248,21 @@ class SubcontractorTripSerializer(serializers.ModelSerializer):
         if obj.status == 'delivery':
             return float(obj.revenue) * obj.count
         return 0
+
+    def validate(self, data):
+        from datetime import date as today_date
+        date = data.get('date') or (self.instance and self.instance.date)
+        if not date:
+            return data
+        if date > today_date.today():
+            raise serializers.ValidationError(
+                {'date': 'Trip date cannot be in the future.'})
+        offloading_date = data.get('offloading_date')
+        if offloading_date:
+            if offloading_date > today_date.today():
+                raise serializers.ValidationError(
+                    {'offloading_date': 'Offloading date cannot be in the future.'})
+            if offloading_date < date:
+                raise serializers.ValidationError(
+                    {'offloading_date': 'Offloading date cannot be before the loading date.'})
+        return data
