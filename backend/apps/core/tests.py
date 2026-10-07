@@ -1,0 +1,384 @@
+from datetime import date, timedelta
+
+from django.contrib.auth.models import User
+from django.test import TestCase
+from rest_framework.test import APIClient
+
+from apps.core.models import Department, UserProfile
+from apps.drivers.models import Driver, DriverDepartmentAssignment, Nationality
+from apps.fleet.models import Vehicle, VehicleConfig, VehicleDepartmentAssignment, VehicleMake
+from apps.operations.models import Trip
+from apps.projects.models import Customer, Project, Route
+
+
+class DepartmentFixtures(TestCase):
+    """General Transport (seeded by migration, logs operations) plus a
+    documents-only OPAL project department."""
+
+    def setUp(self):
+        self.today = date.today()
+        self.gt = Department.objects.get(name='General Transport')
+        self.project_dept = Department.objects.create(
+            name='OPAL Project', opal_only=True)
+
+        self.nationality = Nationality.objects.create(name='Indian', category='expat')
+        self.make = VehicleMake.objects.create(name='Shacman', vehicle_type='truck')
+        self.config = VehicleConfig.objects.create(name='6x4', vehicle_type='truck')
+
+        customer = Customer.objects.create(name='PDO', onboarding_date=date(2024, 1, 1))
+        self.project = Project.objects.create(
+            customer=customer, name='Haulage', opal_requirement='non_opal_only',
+            kickoff_date=date(2024, 1, 1))
+        self.route = Route.objects.create(
+            project=self.project, name='Muscat → Nizwa',
+            estimated_distance=160, revenue=120)
+
+        self.hod = self._user('hod', 'hod')
+        self.ops = self._user('ops', 'operations')
+        self.mgmt = self._user('mgmt', 'management')
+        self.project_user = self._user('proj', 'operations', departments=[self.project_dept])
+        self.admin = User.objects.create_superuser('admin', 'a@x.com', 'pw')
+
+    def _user(self, username, role, departments=None):
+        user = User.objects.create_user(username, password='pw')
+        profile = UserProfile.objects.create(
+            user=user, role=role, all_departments=departments is None)
+        if departments:
+            profile.departments.set(departments)
+        return user
+
+    def truck(self, reg_no, department=None):
+        return Vehicle.objects.create(
+            reg_no=reg_no, make=self.make, type='truck', config=self.config,
+            year=2025, department=department or self.gt)
+
+    def driver(self, civil_id, name, department=None):
+        return Driver.objects.create(
+            civil_id=civil_id, full_name=name, date_of_birth=date(1980, 1, 1),
+            nationality=self.nationality, date_of_hire=date(2020, 1, 1),
+            department=department or self.gt)
+
+    def client_for(self, user):
+        client = APIClient()
+        client.force_authenticate(user)
+        return client
+
+
+class TransferTests(DepartmentFixtures):
+
+    def test_new_vehicle_opens_history_without_start_date(self):
+        truck = self.truck('154 HK')
+        rows = list(VehicleDepartmentAssignment.objects.filter(vehicle=truck))
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].department, self.gt)
+        self.assertIsNone(rows[0].start_date)
+        self.assertIsNone(rows[0].end_date)
+
+    def test_transfer_closes_old_row_and_opens_new(self):
+        truck = self.truck('154 HK')
+        moved_on = self.today - timedelta(days=3)
+        res = self.client_for(self.ops).post(
+            f'/api/fleet/vehicles/{truck.id}/transfer/',
+            {'department': self.project_dept.id, 'date': moved_on, 'remarks': 'Sent to project'},
+            format='json')
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data['department_name'], 'OPAL Project')
+
+        history = self.client_for(self.ops).get(
+            f'/api/fleet/vehicles/{truck.id}/department-history/').data
+        self.assertEqual([h['department_name'] for h in history], ['General Transport', 'OPAL Project'])
+        self.assertEqual(history[0]['end_date'], str(moved_on - timedelta(days=1)))
+        self.assertEqual(history[1]['start_date'], str(moved_on))
+        self.assertEqual(history[1]['transferred_by'], 'ops')
+
+    def test_transfer_blocked_by_trips_after_the_date(self):
+        truck = self.truck('154 HK')
+        driver = self.driver('62499501', 'Abid Hussain')
+        Trip.objects.create(
+            date=self.today - timedelta(days=1), truck=truck, driver=driver,
+            project=self.project, route=self.route, revenue=0,
+            status='loading', logged_by=self.ops)
+        res = self.client_for(self.ops).post(
+            f'/api/fleet/vehicles/{truck.id}/transfer/',
+            {'department': self.project_dept.id, 'date': self.today - timedelta(days=5)},
+            format='json')
+        self.assertEqual(res.status_code, 400)
+        self.assertIn('trips', str(res.data['date']))
+
+    def test_department_cannot_be_edited_directly(self):
+        driver = self.driver('62499501', 'Abid Hussain')
+        res = self.client_for(self.ops).patch(
+            f'/api/drivers/drivers/{driver.id}/', {'department': self.project_dept.id}, format='json')
+        self.assertEqual(res.status_code, 400)
+        self.assertIn('Transfer', str(res.data['department']))
+
+    def test_api_create_defaults_to_default_department(self):
+        res = self.client_for(self.ops).post('/api/drivers/drivers/', {
+            'civil_id': '1', 'full_name': 'New Driver', 'date_of_birth': '1990-01-01',
+            'nationality': self.nationality.id, 'date_of_hire': '2024-01-01',
+        }, format='json')
+        self.assertEqual(res.status_code, 201, res.data)
+        self.assertEqual(res.data['department'], self.gt.id)
+        self.assertEqual(DriverDepartmentAssignment.objects.filter(driver_id=res.data['id']).count(), 1)
+
+    def test_csv_bulk_accepts_department_name(self):
+        res = self.client_for(self.ops).post('/api/drivers/drivers/bulk/', [{
+            'civil_id': '2', 'full_name': 'Project Driver', 'date_of_birth': '1990-01-01',
+            'nationality': 'Indian', 'date_of_hire': '2024-01-01', 'department': 'opal project',
+        }], format='json')
+        self.assertEqual(res.data, {'created': 1, 'errors': []})
+        self.assertEqual(Driver.objects.get(civil_id='2').department, self.project_dept)
+
+
+class OperationsScopeTests(DepartmentFixtures):
+
+    def test_trip_rejects_documents_only_driver(self):
+        truck = self.truck('154 HK')
+        driver = self.driver('62499501', 'Abid Hussain', self.project_dept)
+        res = self.client_for(self.ops).post('/api/operations/trips/', {
+            'date': str(self.today), 'truck': truck.id, 'driver': driver.id,
+            'project': self.project.id, 'route': self.route.id, 'status': 'loading',
+        }, format='json')
+        self.assertEqual(res.status_code, 400)
+        self.assertIn('documents only', str(res.data['driver']))
+
+    def test_operational_filter_hides_documents_only_vehicles(self):
+        self.truck('154 HK')
+        self.truck('317 RA', self.project_dept)
+        res = self.client_for(self.ops).get('/api/fleet/vehicles/?type=truck&operational=true')
+        self.assertEqual([v['reg_no'] for v in res.data['results']], ['154 HK'])
+
+    def test_daily_report_counts_only_operational_departments(self):
+        self.truck('154 HK')
+        self.truck('317 RA', self.project_dept)
+        self.driver('1', 'GT Driver')
+        self.driver('2', 'Project Driver', self.project_dept)
+        data = self.client_for(self.ops).get(
+            f'/api/operations/reports/daily/?date={self.today}').data
+        self.assertEqual(data['fleet']['total_trucks'], 1)
+        self.assertEqual(data['drivers']['total_active'], 1)
+
+    def test_daily_report_uses_department_on_report_date(self):
+        truck = self.truck('154 HK')
+        moved_on = self.today - timedelta(days=2)
+        self.client_for(self.ops).post(
+            f'/api/fleet/vehicles/{truck.id}/transfer/',
+            {'department': self.project_dept.id, 'date': moved_on}, format='json')
+        client = self.client_for(self.ops)
+        before = client.get(f'/api/operations/reports/daily/?date={moved_on - timedelta(days=1)}').data
+        after = client.get(f'/api/operations/reports/daily/?date={moved_on}').data
+        self.assertEqual(before['fleet']['total_trucks'], 1)
+        self.assertEqual(after['fleet']['total_trucks'], 0)
+
+    def test_utilization_blanks_days_after_transfer(self):
+        last_month_end = self.today.replace(day=1) - timedelta(days=1)
+        moved_on = last_month_end.replace(day=15)
+        truck = self.truck('154 HK')
+        self.client_for(self.ops).post(
+            f'/api/fleet/vehicles/{truck.id}/transfer/',
+            {'department': self.project_dept.id, 'date': moved_on}, format='json')
+        data = self.client_for(self.ops).get(
+            f'/api/operations/reports/utilization/?month={moved_on:%Y-%m}').data
+        row = data['trucks'][0]
+        self.assertEqual(row['days']['14'], 'S')
+        self.assertEqual(row['days']['15'], '')
+        self.assertEqual(row['idle'], 14)
+
+
+    def test_all_reports_run_and_exclude_documents_only(self):
+        from apps.operations.management.commands.send_daily_report import build_report_data
+        gt_truck = self.truck('154 HK')
+        self.truck('317 RA', self.project_dept)
+        gt_driver = self.driver('1', 'GT Driver')
+        self.driver('2', 'Project Driver', self.project_dept)
+        Trip.objects.create(
+            date=self.today, truck=gt_truck, driver=gt_driver, project=self.project,
+            route=self.route, revenue=0, status='loading', logged_by=self.ops)
+
+        client = self.client_for(self.ops)
+        month = f'{self.today:%Y-%m}'
+        monthly = client.get(f'/api/operations/reports/monthly/?month={month}').data['summary']
+        self.assertEqual(monthly['total_trucks'], 1)
+        self.assertEqual(monthly['total_drivers'], 1)
+
+        att = client.get(f'/api/operations/reports/attendance/daily/?date={self.today}').data
+        self.assertEqual([d['name'] for d in att['drivers']], ['GT Driver'])
+        att_m = client.get(f'/api/operations/reports/attendance/monthly/?month={month}').data
+        self.assertEqual([d['name'] for d in att_m['drivers']], ['GT Driver'])
+        util = client.get(f'/api/operations/reports/utilization/?month={month}').data
+        self.assertEqual([t['reg_no'] for t in util['trucks']], ['154 HK'])
+        self.assertEqual(client.get(
+            f'/api/operations/reports/maintenance/daily/?date={self.today}').status_code, 200)
+
+        email = build_report_data(self.today)
+        self.assertEqual(email['total_trucks'], 1)
+        self.assertEqual(email['total_drivers'], 1)
+
+
+class AccessTests(DepartmentFixtures):
+
+    def test_management_is_read_only(self):
+        client = self.client_for(self.mgmt)
+        self.assertEqual(client.get('/api/drivers/drivers/').status_code, 200)
+        self.assertEqual(client.get(f'/api/operations/reports/daily/?date={self.today}').status_code, 200)
+        res = client.post('/api/drivers/nationalities/', {'name': 'Omani', 'category': 'local'}, format='json')
+        self.assertEqual(res.status_code, 403)
+
+    def test_documents_only_user_sees_only_their_department(self):
+        self.driver('1', 'GT Driver')
+        self.driver('2', 'Project Driver', self.project_dept)
+        client = self.client_for(self.project_user)
+        names = [d['full_name'] for d in client.get('/api/drivers/drivers/').data['results']]
+        self.assertEqual(names, ['Project Driver'])
+        self.assertEqual(client.get('/api/operations/trips/').status_code, 403)
+        self.assertEqual(client.get(f'/api/operations/reports/daily/?date={self.today}').status_code, 403)
+        self.assertEqual(client.get('/api/projects/projects/').status_code, 403)
+
+    def test_documents_only_user_cannot_create_in_other_department(self):
+        res = self.client_for(self.project_user).post('/api/drivers/drivers/', {
+            'civil_id': '3', 'full_name': 'Sneaky', 'date_of_birth': '1990-01-01',
+            'nationality': self.nationality.id, 'date_of_hire': '2024-01-01',
+            'department': self.gt.id,
+        }, format='json')
+        self.assertEqual(res.status_code, 400)
+
+    def test_documents_only_user_defaults_to_their_department(self):
+        res = self.client_for(self.project_user).post('/api/drivers/drivers/', {
+            'civil_id': '4', 'full_name': 'Project Hire', 'date_of_birth': '1990-01-01',
+            'nationality': self.nationality.id, 'date_of_hire': '2024-01-01',
+        }, format='json')
+        self.assertEqual(res.status_code, 201, res.data)
+        self.assertEqual(res.data['department'], self.project_dept.id)
+
+    def test_only_hod_manages_departments(self):
+        payload = {'name': 'Sohar Project', 'logs_operations': False}
+        self.assertEqual(self.client_for(self.ops).post('/api/core/departments/', payload).status_code, 403)
+        self.assertEqual(self.client_for(self.hod).post('/api/core/departments/', payload).status_code, 201)
+
+    def test_user_admin_sets_role_and_departments(self):
+        user = User.objects.create_user('newbie', password='pw')
+        res = self.client_for(self.admin).patch(f'/api/admin/users/{user.id}/', {
+            'role': 'management', 'all_departments': False,
+            'departments': [self.project_dept.id],
+        }, format='json')
+        self.assertEqual(res.status_code, 200, res.data)
+        me = self.client_for(User.objects.get(pk=user.pk)).get('/api/auth/me/').data
+        self.assertEqual(me['role'], 'management')
+        self.assertFalse(me['can_edit'])
+        self.assertFalse(me['can_access_operations'])
+        self.assertEqual([d['name'] for d in me['departments']], ['OPAL Project'])
+
+    def test_user_admin_requires_a_department_when_not_all(self):
+        user = User.objects.create_user('newbie', password='pw')
+        res = self.client_for(self.admin).patch(
+            f'/api/admin/users/{user.id}/', {'all_departments': False}, format='json')
+        self.assertEqual(res.status_code, 400)
+
+
+class DriverStatusBreakdownTests(DepartmentFixtures):
+    """Daily email + daily report: every driver lands in exactly one bucket."""
+
+    def test_buckets_add_up_and_missing_attendance_is_idle(self):
+        from apps.drivers.models import DriverLeave
+        from apps.operations.models import DriverAttendance
+        from apps.operations.management.commands.send_daily_report import build_report_data
+        truck = self.truck('154 HK')
+        on_trip = self.driver('1', 'On Trip')
+        self.driver('2', 'No Entry')                       # nothing logged → idle
+        sick = self.driver('3', 'Sick')
+        leave = self.driver('4', 'On Leave')
+        logged_idle = self.driver('5', 'Logged Idle')
+        Trip.objects.create(date=self.today, truck=truck, driver=on_trip, project=self.project,
+                            route=self.route, revenue=0, status='loading', logged_by=self.ops)
+        DriverAttendance.objects.create(driver=sick, date=self.today, status='sick_leave', logged_by=self.ops)
+        DriverAttendance.objects.create(driver=logged_idle, date=self.today, status='idle', logged_by=self.ops)
+        DriverLeave.objects.create(driver=leave, start_date=self.today, end_date=self.today)
+
+        email = build_report_data(self.today)
+        self.assertEqual(
+            (email['total_drivers'], email['drivers_on_trip'], email['idle_drivers'],
+             email['leave_drivers'], email['unavailable_drivers']),
+            (5, 1, 2, 1, 1))
+        self.assertEqual([u['name'] for u in email['unavailable_list']], ['Sick'])
+
+        web = self.client_for(self.ops).get(f'/api/operations/reports/daily/?date={self.today}').data['drivers']
+        self.assertEqual((web['total_active'], web['on_trip'], web['idle'], web['annual_leave'], web['unavailable']),
+                         (5, 1, 2, 1, 1))
+        self.assertEqual(web['expat_idle'], 2)
+
+
+class DocumentsOnlyIsolationTests(DepartmentFixtures):
+    """A documents-only department must not change ANY operations report or the
+    daily email — not a single number. Snapshot everything, add a fully loaded
+    documents-only department, snapshot again, compare."""
+
+    def snapshot(self):
+        import json
+        from apps.operations.management.commands.send_daily_report import build_report_data
+        client = self.client_for(self.admin)
+        day, month = str(self.today), f'{self.today:%Y-%m}'
+        last_month = f'{self.today.replace(day=1) - timedelta(days=1):%Y-%m}'
+        urls = [
+            f'/api/operations/reports/daily/?date={day}',
+            f'/api/operations/reports/monthly/?month={month}',
+            f'/api/operations/reports/monthly/?month={last_month}',
+            f'/api/operations/reports/utilization/?month={month}',
+            f'/api/operations/reports/attendance/daily/?date={day}',
+            f'/api/operations/reports/attendance/monthly/?month={month}',
+            f'/api/operations/reports/maintenance/daily/?date={day}',
+            f'/api/operations/reports/maintenance/monthly/?months={month}',
+            '/api/operations/trips/',
+            '/api/operations/maintenance/',
+            '/api/operations/attendance/',
+            '/api/drivers/drivers/?operational=true',
+            '/api/fleet/vehicles/?operational=true',
+            '/api/fleet/pairings/',
+        ]
+        snap = {}
+        for url in urls:
+            res = client.get(url)
+            self.assertEqual(res.status_code, 200, url)
+            snap[url] = json.loads(json.dumps(res.data, default=str))
+        snap['email'] = json.loads(json.dumps(build_report_data(self.today), default=str))
+        return snap
+
+    def test_documents_only_department_changes_nothing(self):
+        from apps.documents.models import DocumentType
+        from apps.documents.services import save_document
+        from apps.drivers.models import DriverLeave
+        from apps.operations.models import DriverAttendance, Maintenance, Workshop
+
+        # General Transport with real activity: trips, maintenance, attendance, leave
+        trucks = [self.truck(f'{n} GT') for n in (100, 101, 102)]
+        drivers = [self.driver(str(n), f'GT Driver {n}') for n in (1, 2, 3, 4)]
+        Trip.objects.create(date=self.today, truck=trucks[0], driver=drivers[0], project=self.project,
+                            route=self.route, revenue=0, status='loading', logged_by=self.ops)
+        Trip.objects.create(date=self.today - timedelta(days=1), truck=trucks[1], driver=drivers[1],
+                            project=self.project, route=self.route, revenue=0, status='delivery',
+                            offloading_date=self.today, logged_by=self.ops)
+        Maintenance.objects.create(vehicle=trucks[2], type='mechanical', description='x',
+                                   vor_date=self.today, workshop=Workshop.objects.create(name='W'))
+        DriverAttendance.objects.create(driver=drivers[2], date=self.today, status='sick_leave', logged_by=self.ops)
+        DriverLeave.objects.create(driver=drivers[3], start_date=self.today, end_date=self.today)
+
+        before = self.snapshot()
+
+        # A big documents-only department: vehicles, drivers, documents, leave on file
+        from apps.fleet.models import VehicleConfig, VehicleMake
+        tmake = VehicleMake.objects.create(name='Trl', vehicle_type='trailer')
+        tcfg = VehicleConfig.objects.create(name='3x', vehicle_type='trailer')
+        project_trucks = [self.truck(f'{n} PR', self.project_dept) for n in range(200, 225)]
+        from apps.fleet.models import Vehicle
+        for n in range(300, 305):
+            Vehicle.objects.create(reg_no=f'{n} TR', make=tmake, type='trailer', config=tcfg,
+                                   year=2024, department=self.project_dept)
+        project_drivers = [self.driver(str(900 + n), f'Project Driver {n}', self.project_dept) for n in range(20)]
+        mulkiya = DocumentType.objects.get(name='Mulkiya', applies_to='truck')
+        for t in project_trucks[:5]:
+            save_document(doc_type=mulkiya, asset=t, user=self.ops, pdf_bytes=b'%PDF-1.4\n%%EOF',
+                          expiry_date=self.today - timedelta(days=3))
+        DriverLeave.objects.create(driver=project_drivers[0], start_date=self.today, end_date=self.today)
+
+        after = self.snapshot()
+        for key in before:
+            self.assertEqual(before[key], after[key], f'{key} changed after adding a documents-only department')

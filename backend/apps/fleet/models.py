@@ -1,4 +1,4 @@
-from django.db import models
+from django.db import models, transaction
 
 
 # All classes use this
@@ -73,14 +73,50 @@ class Vehicle(models.Model):
     year = models.PositiveIntegerField(
         help_text='Manufacturing year, e.g. 2009')
     opal_certified = models.BooleanField(default=False)
+    # Current department — history lives in VehicleDepartmentAssignment.
+    # Change it through the transfer action, never directly.
+    department = models.ForeignKey(
+        'core.Department', on_delete=models.PROTECT, related_name='vehicles')
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     def __str__(self):
         return f"{self.reg_no} ({self.get_type_display()})"
 
+    # Open the first department assignment with no start date, so trips logged
+    # for dates before the vehicle was added still count for its department
+    def save(self, *args, **kwargs):
+        is_new = self.pk is None
+        with transaction.atomic():
+            super().save(*args, **kwargs)
+            if is_new:
+                VehicleDepartmentAssignment.objects.create(
+                    vehicle=self, department_id=self.department_id)
+
     class Meta:
         ordering = ['reg_no']
+
+
+class VehicleDepartmentAssignment(models.Model):
+    vehicle = models.ForeignKey(
+        Vehicle, on_delete=models.CASCADE, related_name='department_assignments')
+    department = models.ForeignKey(
+        'core.Department', on_delete=models.PROTECT, related_name='vehicle_assignments')
+    start_date = models.DateField(
+        null=True, blank=True, help_text='Blank = since before department tracking began')
+    end_date = models.DateField(
+        null=True, blank=True, help_text='Blank = current department')
+    transferred_by = models.ForeignKey(
+        'auth.User', on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    remarks = models.TextField(blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        status = 'Current' if self.end_date is None else 'Closed'
+        return f"{self.vehicle.reg_no} → {self.department.name} [{status}]"
+
+    class Meta:
+        ordering = ['-created_at']
 
 
 class TruckTrailerPairing(models.Model):

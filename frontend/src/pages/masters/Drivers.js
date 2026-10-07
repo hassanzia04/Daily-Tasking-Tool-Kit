@@ -3,14 +3,18 @@ import {
   Table, Button, Drawer, Form, Input, Select, DatePicker,
   Switch, Space, Popconfirm, Tag, message,
 } from 'antd';
-import { PlusOutlined, EditOutlined, DeleteOutlined, UploadOutlined } from '@ant-design/icons';
+import { PlusOutlined, EditOutlined, DeleteOutlined, UploadOutlined, SwapOutlined, FileProtectOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import {
   createDriver, updateDriver, deleteDriver, bulkCreateDrivers,
   createLeave, updateLeave, deleteLeave,
 } from '../../api/drivers';
 import { fetchAllPages } from '../../api/pagination';
+import { errorText } from '../../api/core';
+import { useAccess } from '../../context/AuthContext';
 import CsvUploadModal from '../../components/CsvUploadModal';
+import DepartmentTransferModal from '../../components/DepartmentTransferModal';
+import AssetDocumentsModal from '../../components/AssetDocumentsModal';
 import { colors } from '../../theme';
 import useUnsavedWarning from '../../hooks/useUnsavedWarning';
 
@@ -22,6 +26,7 @@ const CSV_COLUMNS = [
   { key: 'date_of_hire', label: 'Date of Hire', required: true, hint: 'YYYY-MM-DD' },
   { key: 'status', label: 'Status', required: true, hint: 'active / on_leave / inactive' },
   { key: 'opal_certified', label: 'OPAL Certified', hint: 'true / false' },
+  { key: 'department', label: 'Department', hint: 'Blank = default department' },
 ];
 
 const { Option } = Select;
@@ -30,7 +35,12 @@ const STATUS_COLOR = { active: 'green', on_leave: 'orange', inactive: 'default' 
 const STATUS_LABEL = { active: 'Active', on_leave: 'Annual Leave', inactive: 'Inactive' };
 
 const Drivers = () => {
+  const { canEdit, canAccessOperations, defaultDepartmentId } = useAccess();
   const [activeFilter, setActiveFilter] = useState(null);
+  const [departments, setDepartments] = useState([]);
+  const [departmentFilter, setDepartmentFilter] = useState(null);
+  const [transferring, setTransferring] = useState(null);
+  const [documentsFor, setDocumentsFor] = useState(null);
 
   // Drivers state
   const [drivers, setDrivers] = useState([]);
@@ -83,6 +93,7 @@ const Drivers = () => {
   useEffect(() => {
     loadDrivers(null);
     fetchAllPages('/drivers/nationalities/').then(setNationalities);
+    fetchAllPages('/core/departments/').then(setDepartments);
   }, []); // eslint-disable-line
 
   const handleFilterChange = (filter) => {
@@ -103,6 +114,10 @@ const Drivers = () => {
         ...record,
         date_of_birth: record.date_of_birth ? dayjs(record.date_of_birth) : null,
         date_of_hire: record.date_of_hire ? dayjs(record.date_of_hire) : null,
+      });
+    } else {
+      form.setFieldsValue({
+        department: defaultDepartmentId ?? departments.find(d => d.is_default)?.id,
       });
     }
     setDrawerOpen(true);
@@ -130,8 +145,8 @@ const Drivers = () => {
       message.success('Saved');
       closeDriverDrawer();
       loadDrivers(activeFilter === 'on_leave' ? null : activeFilter);
-    } catch {
-      message.error('Failed to save');
+    } catch (err) {
+      message.error(errorText(err));
     } finally {
       setSaving(false);
     }
@@ -253,20 +268,39 @@ const Drivers = () => {
       render: v => v ? <Tag color="gold">OPAL</Tag> : null,
     },
     {
+      title: 'Department',
+      dataIndex: 'department_name',
+      key: 'department_name',
+      sorter: (a, b) => (a.department_name || '').localeCompare(b.department_name || ''),
+      render: (t, r) => (
+        <span style={{ color: r.department_logs_operations ? colors.textPrimary : colors.textSecondary }}>
+          {t}{!r.department_logs_operations && <Tag style={{ marginLeft: 6 }}>Docs only</Tag>}
+        </span>
+      ),
+    },
+    {
       title: '',
       key: 'actions',
-      width: 80,
+      width: canEdit ? 140 : 80,
       render: (_, record) => (
         <Space>
-          <Button type="text" size="small" icon={<EditOutlined />} onClick={() => openDriverDrawer(record)} />
-          <Popconfirm
-            title="Delete this driver?"
-            onConfirm={() => handleDriverDelete(record.id)}
-            okText="Delete"
-            okButtonProps={{ danger: true }}
-          >
-            <Button type="text" size="small" danger icon={<DeleteOutlined />} />
-          </Popconfirm>
+          <Button type="text" size="small" icon={<FileProtectOutlined />} title="Documents"
+            onClick={() => setDocumentsFor({ title: `${record.full_name} — Documents`, assets: { drivers: [record.id] } })} />
+          <Button type="text" size="small" icon={<SwapOutlined />} title="Department & transfers"
+            onClick={() => setTransferring(record)} />
+          {canEdit && (
+            <>
+              <Button type="text" size="small" icon={<EditOutlined />} onClick={() => openDriverDrawer(record)} />
+              <Popconfirm
+                title="Delete this driver?"
+                onConfirm={() => handleDriverDelete(record.id)}
+                okText="Delete"
+                okButtonProps={{ danger: true }}
+              >
+                <Button type="text" size="small" danger icon={<DeleteOutlined />} />
+              </Popconfirm>
+            </>
+          )}
         </Space>
       ),
     },
@@ -321,7 +355,7 @@ const Drivers = () => {
       title: '',
       key: 'actions',
       width: 80,
-      render: (_, record) => (
+      render: (_, record) => canEdit && (
         <Space>
           <Button type="text" size="small" icon={<EditOutlined />} onClick={() => openLeaveDrawer(record)} />
           <Popconfirm
@@ -337,12 +371,17 @@ const Drivers = () => {
     },
   ];
 
+  // Leave is an operations record — hidden for documents-only users
   const filterButtons = [
     { label: 'All', value: null },
     { label: 'Active', value: 'active' },
-    { label: 'Annual Leave', value: 'on_leave' },
+    ...(canAccessOperations ? [{ label: 'Annual Leave', value: 'on_leave' }] : []),
     { label: 'Inactive', value: 'inactive' },
   ];
+
+  const visibleDrivers = departmentFilter
+    ? drivers.filter(d => d.department === departmentFilter)
+    : drivers;
 
   const handleBulkUpload = async (rows) => {
     const res = await bulkCreateDrivers(rows);
@@ -359,13 +398,13 @@ const Drivers = () => {
           DRIVERS
         </span>
         <Space>
-          {!isLeaveView && (
+          {canEdit && !isLeaveView && (
             <>
               <Button icon={<UploadOutlined />} onClick={() => setUploadOpen(true)}>Upload CSV</Button>
               <Button type="primary" icon={<PlusOutlined />} onClick={() => openDriverDrawer()}>Add Driver</Button>
             </>
           )}
-          {isLeaveView && (
+          {canEdit && isLeaveView && (
             <Button type="primary" icon={<PlusOutlined />} onClick={() => openLeaveDrawer()}>Add Leave</Button>
           )}
         </Space>
@@ -383,12 +422,24 @@ const Drivers = () => {
             {f.label}
           </Button>
         ))}
+        {!isLeaveView && departments.length > 1 && (
+          <Select
+            size="small"
+            allowClear
+            placeholder="All departments"
+            value={departmentFilter}
+            onChange={setDepartmentFilter}
+            style={{ minWidth: 180, marginLeft: 8 }}
+          >
+            {departments.map(d => <Option key={d.id} value={d.id}>{d.name}</Option>)}
+          </Select>
+        )}
       </Space>
 
       {!isLeaveView ? (
         <Table
           columns={driverColumns}
-          dataSource={drivers}
+          dataSource={visibleDrivers}
           rowKey="id"
           loading={driversLoading}
           size="small"
@@ -463,8 +514,35 @@ const Drivers = () => {
           <Form.Item name="opal_certified" label="OPAL Certified" valuePropName="checked">
             <Switch />
           </Form.Item>
+          <Form.Item
+            name="department"
+            label="Department"
+            rules={[{ required: true, message: 'Required' }]}
+            extra={editing ? 'Use the transfer button to move departments — it keeps the history.' : null}
+          >
+            <Select placeholder="Select department" disabled={!!editing}>
+              {departments.filter(d => d.is_active || d.id === editing?.department)
+                .map(d => <Option key={d.id} value={d.id}>{d.name}</Option>)}
+            </Select>
+          </Form.Item>
         </Form>
       </Drawer>
+
+      <AssetDocumentsModal
+        open={!!documentsFor}
+        title={documentsFor?.title}
+        assets={documentsFor?.assets}
+        onClose={() => setDocumentsFor(null)}
+      />
+
+      <DepartmentTransferModal
+        kind="driver"
+        asset={transferring}
+        departments={departments}
+        canEdit={canEdit}
+        onClose={() => setTransferring(null)}
+        onTransferred={() => { setTransferring(null); loadDrivers(activeFilter === 'on_leave' ? null : activeFilter); }}
+      />
 
       {/* Leave Drawer */}
       <Drawer
@@ -484,7 +562,8 @@ const Drivers = () => {
         <Form form={leaveForm} layout="vertical" onFinish={handleLeaveSave}>
           <Form.Item name="driver" label="Driver" rules={[{ required: true, message: 'Required' }]}>
             <Select showSearch optionFilterProp="children" placeholder="Select driver">
-              {drivers.map(d => <Option key={d.id} value={d.id}>{d.full_name}</Option>)}
+              {drivers.filter(d => d.department_logs_operations)
+                .map(d => <Option key={d.id} value={d.id}>{d.full_name}</Option>)}
             </Select>
           </Form.Item>
           <Form.Item name="start_date" label="Start Date" rules={[{ required: true, message: 'Required' }]}>

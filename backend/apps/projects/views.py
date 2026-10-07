@@ -1,6 +1,7 @@
 from rest_framework import viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
+from apps.core.permissions import OPERATIONS_PERMISSIONS
 from .models import Customer, Project, Route
 from .serializers import CustomerSerializer, ProjectSerializer, RouteSerializer
 
@@ -8,6 +9,7 @@ from .serializers import CustomerSerializer, ProjectSerializer, RouteSerializer
 class CustomerViewSet(viewsets.ModelViewSet):
     queryset = Customer.objects.all()
     serializer_class = CustomerSerializer
+    permission_classes = OPERATIONS_PERMISSIONS
 # Bulk upload feture
 
     @action(detail=False, methods=['post'])
@@ -32,6 +34,7 @@ class ProjectViewSet(viewsets.ModelViewSet):
     queryset = Project.objects.select_related(
         'customer').prefetch_related('routes').all()
     serializer_class = ProjectSerializer
+    permission_classes = OPERATIONS_PERMISSIONS
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -71,6 +74,7 @@ class ProjectViewSet(viewsets.ModelViewSet):
 class RouteViewSet(viewsets.ModelViewSet):
     queryset = Route.objects.select_related('project').all()
     serializer_class = RouteSerializer
+    permission_classes = OPERATIONS_PERMISSIONS
 
     def get_queryset(self):
         queryset = super().get_queryset()

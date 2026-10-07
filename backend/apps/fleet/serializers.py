@@ -1,4 +1,6 @@
 from rest_framework import serializers
+from apps.core.departments import ensure_operational
+from apps.core.serializers import validate_department
 from .models import VehicleMake, VehicleConfig, VehicleSubType, Vehicle, TruckTrailerPairing
 
 # This is for Python Objects to JSON (What JSS/React understand) and vice versa on API Calls
@@ -29,10 +31,17 @@ class VehicleSerializer(serializers.ModelSerializer):
     config_name = serializers.CharField(source='config.name', read_only=True)
     sub_type_name = serializers.CharField(
         source='sub_type.name', read_only=True)
+    department_name = serializers.CharField(source='department.name', read_only=True)
+    department_logs_operations = serializers.BooleanField(
+        source='department.logs_operations', read_only=True)
 
     class Meta:
         model = Vehicle
         fields = '__all__'
+        extra_kwargs = {'department': {'required': False}}
+
+    def validate(self, data):
+        return validate_department(self, data)
 
 
 class TruckTrailerPairingSerializer(serializers.ModelSerializer):
@@ -48,3 +57,10 @@ class TruckTrailerPairingSerializer(serializers.ModelSerializer):
 
     def get_is_active(self, obj):
         return obj.unpaired_date is None
+
+    def validate(self, data):
+        if self.instance is None or {'truck', 'trailer', 'paired_date'} & set(data):
+            paired_date = data.get('paired_date') or self.instance.paired_date
+            ensure_operational(data.get('truck') or self.instance.truck, paired_date, 'truck')
+            ensure_operational(data.get('trailer') or self.instance.trailer, paired_date, 'trailer')
+        return data

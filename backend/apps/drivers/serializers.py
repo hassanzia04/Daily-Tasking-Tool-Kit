@@ -1,4 +1,6 @@
 from rest_framework import serializers
+from apps.core.departments import ensure_operational
+from apps.core.serializers import validate_department
 from .models import Nationality, Driver, DriverProjectAssignment, DriverLeave
 
 
@@ -12,13 +14,18 @@ class DriverSerializer(serializers.ModelSerializer):
     nationality_name = serializers.CharField(source='nationality.name', read_only=True)
     nationality_category = serializers.CharField(source='nationality.category', read_only=True)
     age = serializers.IntegerField(read_only=True)
+    department_name = serializers.CharField(source='department.name', read_only=True)
+    department_logs_operations = serializers.BooleanField(
+        source='department.logs_operations', read_only=True)
 
     class Meta:
         model = Driver
         fields = '__all__'
+        extra_kwargs = {'department': {'required': False}}
 
     def validate(self, data):
         from django.utils import timezone
+        data = validate_department(self, data)
         instance = self.instance
         if instance and instance.status == 'on_leave':
             new_status = data.get('status', instance.status)
@@ -48,6 +55,13 @@ class DriverProjectAssignmentSerializer(serializers.ModelSerializer):
     def get_is_active(self, obj):
         return obj.end_date is None
 
+    def validate(self, data):
+        if self.instance is None or 'driver' in data or 'assigned_date' in data:
+            driver = data.get('driver') or self.instance.driver
+            on_date = data.get('assigned_date') or self.instance.assigned_date
+            ensure_operational(driver, on_date, 'driver')
+        return data
+
 
 class DriverLeaveSerializer(serializers.ModelSerializer):
     driver_name = serializers.CharField(source='driver.full_name', read_only=True)
@@ -63,6 +77,9 @@ class DriverLeaveSerializer(serializers.ModelSerializer):
 
         if start_date and end_date and end_date < start_date:
             raise serializers.ValidationError('End date cannot be before start date.')
+
+        if self.instance is None or 'driver' in data or 'start_date' in data:
+            ensure_operational(driver, start_date, 'driver')
 
         if driver and start_date and end_date:
             from django.db.models import Q

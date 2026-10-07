@@ -8,6 +8,7 @@ import {
 } from '../../api/fleet';
 import { fetchAllPages } from '../../api/pagination';
 import { colors } from '../../theme';
+import { useAccess } from '../../context/AuthContext';
 
 const { Option } = Select;
 
@@ -16,6 +17,7 @@ const TYPE_LABEL = { truck: 'Truck', trailer: 'Trailer' };
 
 // Generic one-field + vehicle_type table with drawer
 const TypeTable = ({ label, data, loading, onEdit, onDelete }) => {
+  const { canEdit } = useAccess();
   const columns = [
     {
       title: 'Name',
@@ -34,7 +36,7 @@ const TypeTable = ({ label, data, loading, onEdit, onDelete }) => {
       title: '',
       key: 'actions',
       width: 80,
-      render: (_, record) => (
+      render: (_, record) => canEdit && (
         <Space>
           <Button type="text" size="small" icon={<EditOutlined />} onClick={() => onEdit(record)} />
           <Popconfirm
@@ -63,6 +65,7 @@ const TypeTable = ({ label, data, loading, onEdit, onDelete }) => {
 };
 
 const Configs = () => {
+  const { canEdit } = useAccess();
   const [makes, setMakes] = useState([]);
   const [configs, setConfigs] = useState([]);
   const [subTypes, setSubTypes] = useState([]);
@@ -199,13 +202,15 @@ const Configs = () => {
         <span style={{ color: colors.textPrimary, fontSize: 15, fontWeight: 700, letterSpacing: '0.05em' }}>
           VEHICLE TYPES
         </span>
-        <Button
-          type="primary"
-          icon={<PlusOutlined />}
-          onClick={() => openDrawer(TAB_MODES[activeTab])}
-        >
-          Add {DRAWER_LABELS[TAB_MODES[activeTab]]}
-        </Button>
+        {canEdit && (
+          <Button
+            type="primary"
+            icon={<PlusOutlined />}
+            onClick={() => openDrawer(TAB_MODES[activeTab])}
+          >
+            Add {DRAWER_LABELS[TAB_MODES[activeTab]]}
+          </Button>
+        )}
       </div>
 
       <Tabs activeKey={activeTab} onChange={setActiveTab} items={tabItems} />

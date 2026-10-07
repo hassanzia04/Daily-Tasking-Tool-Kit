@@ -11,6 +11,7 @@ import { getVehicles } from '../../api/fleet';
 import { getWorkshops } from '../../api/operations';
 import { fetchAllPages } from '../../api/pagination';
 import { colors } from '../../theme';
+import { useAccess } from '../../context/AuthContext';
 import useUnsavedWarning from '../../hooks/useUnsavedWarning';
 
 const { Text, Title } = Typography;
@@ -34,6 +35,7 @@ const TYPE_LABELS = {
 };
 
 const Maintenance = () => {
+  const { canEdit } = useAccess();
   const [records, setRecords] = useState([]);
   const [vehicles, setVehicles] = useState([]);
   const [workshops, setWorkshops] = useState([]);
@@ -54,7 +56,7 @@ const Maintenance = () => {
       const params = active ? { active_only: true } : {};
       const [mResults, vRes, wRes] = await Promise.all([
         fetchAllPages('/operations/maintenance/', params),
-        getVehicles(),
+        getVehicles(null, { operational: true }),
         getWorkshops(),
       ]);
       setRecords(mResults);
@@ -251,7 +253,7 @@ const Maintenance = () => {
       title: '',
       key: 'actions',
       width: 80,
-      render: (_, record) => (
+      render: (_, record) => canEdit && (
         <Space>
           <Button type="text" size="small" icon={<EditOutlined />} onClick={() => openDrawer(record)} />
           <Popconfirm
@@ -274,14 +276,16 @@ const Maintenance = () => {
         <Title level={5} style={{ color: colors.textPrimary, margin: 0 }}>
           Maintenance Log
         </Title>
-        <Button
-          type="primary"
-          icon={<PlusOutlined />}
-          onClick={() => openDrawer()}
-          style={{ background: colors.primary, borderColor: colors.primary, color: colors.bgBase, fontWeight: 700 }}
-        >
-          Add Entry
-        </Button>
+        {canEdit && (
+          <Button
+            type="primary"
+            icon={<PlusOutlined />}
+            onClick={() => openDrawer()}
+            style={{ background: colors.primary, borderColor: colors.primary, color: colors.bgBase, fontWeight: 700 }}
+          >
+            Add Entry
+          </Button>
+        )}
       </Row>
 
       {/* Stat cards — Row 1: vehicle type totals */}

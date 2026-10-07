@@ -1,5 +1,6 @@
 from rest_framework import serializers
 from django.db.models import Q
+from apps.core.departments import ensure_operational
 from .models import Trip, Maintenance, Workshop, DriverAttendance, Subcontractor, SubcontractorTrip
 
 # Operations serializers contain heavy validation because they are the single enforcement
@@ -31,7 +32,8 @@ class TripSerializer(serializers.ModelSerializer):
         fields = '__all__'
         # Multiple read onlys (auto generated)
         read_only_fields = ['trip_no', 'revenue',
-                            'pairing_mismatch', 'assignment_mismatch', 'logged_by']
+                            'pairing_mismatch', 'assignment_mismatch', 'logged_by',
+                            'compliance_warnings', 'compliance_override']
 
     def get_trailer_reg(self, obj):
         return obj.trailer.reg_no if obj.trailer else None
@@ -70,6 +72,14 @@ class TripSerializer(serializers.ModelSerializer):
                     {'offloading_date': 'Offloading date cannot be before the loading date.'})
 
         instance_pk = self.instance.pk if self.instance else None
+
+        # Documents-only departments never appear in trips. Only checked when the
+        # trip is new or its date/people/vehicles change — status updates on an
+        # existing trip are never blocked by a later transfer.
+        if self.instance is None or {'date', 'driver', 'truck', 'trailer'} & set(data):
+            ensure_operational(driver, date, 'driver')
+            ensure_operational(truck, date, 'truck')
+            ensure_operational(trailer, date, 'trailer')
 
         if driver:
             from apps.drivers.models import DriverLeave
@@ -118,7 +128,86 @@ class TripSerializer(serializers.ModelSerializer):
                     {'trailer': f'{trailer.reg_no} is in maintenance on {date}.'}
                 )
 
+        # Driver/vehicle documents — re-checked only when who/what/when changes,
+        # so status updates on a running trip are never blocked by a later expiry
+        if self.instance is None or {'date', 'driver', 'truck', 'trailer', 'project'} & set(data):
+            self._check_documents(
+                date, driver, truck,
+                data['trailer'] if 'trailer' in data else (self.instance and self.instance.trailer),
+                data.get('project') or (self.instance and self.instance.project),
+            )
+
         return data
+
+    def _check_documents(self, date, driver, truck, trailer, project):
+        from apps.core.access import is_hod
+        from apps.documents import trip_check
+
+        mode = trip_check.mode()
+        if mode == 'off' or not (driver and truck):
+            return
+        issues = trip_check.trip_issues(date, driver, truck, trailer, project)
+        self._compliance = {'issues': issues, 'override': None, 'hod_reason': ''}
+        if not issues or mode == 'warn':
+            return
+
+        request = self.context.get('request')
+        user = request.user if request else None
+        reason = str(self.initial_data.get('override_reason') or '').strip()
+        if reason and user and is_hod(user):
+            self._compliance['hod_reason'] = reason          # HOD overrides while logging
+            return
+        override = trip_check.find_override(date, driver, truck, trailer)
+        if override:
+            self._compliance['override'] = override
+            return
+        raise serializers.ValidationError({
+            'compliance': [trip_check.describe(i) for i in issues],
+            'compliance_issues': issues,
+            'compliance_can_override': bool(user and is_hod(user)),
+        })
+
+    def _apply_compliance(self, validated_data):
+        """Record what was checked; turn an approved override (or HOD's reason) into a used one."""
+        from django.utils import timezone
+        from apps.documents.models import ComplianceOverride
+
+        result = getattr(self, '_compliance', None)
+        if result is None:
+            return
+        validated_data['compliance_warnings'] = result['issues']
+        request = self.context.get('request')
+        if result['hod_reason']:
+            user = request.user
+            validated_data['compliance_override'] = ComplianceOverride.objects.create(
+                date=validated_data.get('date') or self.instance.date,
+                driver=validated_data.get('driver') or self.instance.driver,
+                truck=validated_data.get('truck') or self.instance.truck,
+                trailer=validated_data.get('trailer') if self.instance is None or 'trailer' in validated_data
+                else self.instance.trailer,
+                project=validated_data.get('project') or (self.instance and self.instance.project),
+                issues=result['issues'], reason=result['hod_reason'], status='used',
+                requested_by=user, decided_by=user, decided_at=timezone.now(),
+            )
+        elif result['override']:
+            override = ComplianceOverride.objects.select_for_update().get(pk=result['override'].pk)
+            if override.status != 'approved':
+                raise serializers.ValidationError({'compliance': ['That HOD override was already used.']})
+            override.status = 'used'
+            override.save(update_fields=['status'])
+            validated_data['compliance_override'] = override
+
+    def create(self, validated_data):
+        from django.db import transaction
+        with transaction.atomic():
+            self._apply_compliance(validated_data)
+            return super().create(validated_data)
+
+    def update(self, instance, validated_data):
+        from django.db import transaction
+        with transaction.atomic():
+            self._apply_compliance(validated_data)
+            return super().update(instance, validated_data)
 
 
 class MaintenanceSerializer(serializers.ModelSerializer):
@@ -160,6 +249,9 @@ class MaintenanceSerializer(serializers.ModelSerializer):
 
         if not vehicle or not vor_date:
             return data
+
+        if self.instance is None or {'vehicle', 'vor_date'} & set(data):
+            ensure_operational(vehicle, vor_date, 'vehicle')
 
         instance_pk = self.instance.pk if self.instance else None
 
@@ -221,6 +313,15 @@ class DriverAttendanceSerializer(serializers.ModelSerializer):
         model = DriverAttendance
         fields = '__all__'
         read_only_fields = ['logged_by']
+
+    def validate(self, data):
+        if self.instance is None or {'driver', 'date'} & set(data):
+            ensure_operational(
+                data.get('driver') or self.instance.driver,
+                data.get('date') or self.instance.date,
+                'driver',
+            )
+        return data
 
 
 class SubcontractorSerializer(serializers.ModelSerializer):

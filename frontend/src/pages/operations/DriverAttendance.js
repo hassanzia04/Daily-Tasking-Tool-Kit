@@ -11,6 +11,7 @@ import { getAttendance, createAttendance, updateAttendance } from '../../api/ope
 import { getTrips } from '../../api/trips';
 import { fetchAllPages } from '../../api/pagination';
 import { colors } from '../../theme';
+import { useAccess } from '../../context/AuthContext';
 
 const { Text, Title } = Typography;
 
@@ -46,6 +47,7 @@ const statusLabel = (val) => ATTENDANCE_OPTIONS.find(o => o.value === val)?.labe
 // ── Per-row save state: { id, status, remarks, saving, error } ────────────────
 
 const DriverAttendance = () => {
+  const { canEdit } = useAccess();
   const [selectedDate, setSelectedDate]     = useState(dayjs());
   const [allDrivers, setAllDrivers]         = useState([]);
   const [driversLoaded, setDriversLoaded]   = useState(false);
@@ -60,7 +62,10 @@ const DriverAttendance = () => {
   const [allLeaves, setAllLeaves] = useState([]);
 
   useEffect(() => {
-    Promise.all([fetchAllPages('/drivers/drivers/'), fetchAllPages('/drivers/leaves/')])
+    Promise.all([
+      fetchAllPages('/drivers/drivers/', { operational: true }),
+      fetchAllPages('/drivers/leaves/'),
+    ])
       .then(([drivers, leaves]) => {
         setAllDrivers(drivers);
         setAllLeaves(leaves);
@@ -225,7 +230,7 @@ const DriverAttendance = () => {
             value={row?.status ?? 'idle'}
             onChange={v => handleStatusChange(driver.id, v)}
             options={ATTENDANCE_OPTIONS}
-            disabled={row?.saving}
+            disabled={row?.saving || !canEdit}
           />
         );
       },
@@ -251,7 +256,7 @@ const DriverAttendance = () => {
             value={row.remarks || ''}
             placeholder={needsRemark ? 'Required — specify reason' : 'Optional notes'}
             onChange={e => handleRemarksChange(driver.id, e.target.value)}
-            disabled={row.saving}
+            disabled={row.saving || !canEdit}
             style={needsRemark && !row.remarks ? { borderColor: colors.amber } : {}}
           />
         );

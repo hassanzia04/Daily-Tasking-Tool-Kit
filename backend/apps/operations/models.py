@@ -72,6 +72,11 @@ class Trip(models.Model):
     status = models.CharField(max_length=20, choices=STATUS_CHOICES)
     pairing_mismatch = models.BooleanField(default=False)
     assignment_mismatch = models.BooleanField(default=False)
+    # Document problems when the trip was logged (warn mode, or let through by an override)
+    compliance_warnings = models.JSONField(default=list, blank=True)
+    compliance_override = models.OneToOneField(
+        'documents.ComplianceOverride', on_delete=models.SET_NULL,
+        null=True, blank=True, related_name='trip')
     logged_by = models.ForeignKey(
         'auth.User', on_delete=models.PROTECT, related_name='trips_logged')
     created_at = models.DateTimeField(auto_now_add=True)

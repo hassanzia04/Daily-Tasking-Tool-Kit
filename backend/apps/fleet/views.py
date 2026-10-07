@@ -1,6 +1,8 @@
 from rest_framework import viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
+from apps.core.permissions import OPERATIONS_PERMISSIONS
+from apps.core.viewsets import DepartmentScopedMixin, resolve_department_name
 from .models import VehicleMake, VehicleConfig, VehicleSubType, Vehicle, TruckTrailerPairing
 from .serializers import (
     VehicleMakeSerializer, VehicleConfigSerializer, VehicleSubTypeSerializer,
@@ -47,14 +49,14 @@ class VehicleSubTypeViewSet(viewsets.ModelViewSet):
         return queryset
 
 
-class VehicleViewSet(viewsets.ModelViewSet):
+class VehicleViewSet(DepartmentScopedMixin, viewsets.ModelViewSet):
     # Select releated simplifies the SQL query to join all in one go
     queryset = Vehicle.objects.select_related(
-        'make', 'config', 'sub_type').all()
+        'make', 'config', 'sub_type', 'department').all()
     serializer_class = VehicleSerializer
 
     def get_queryset(self):
-        queryset = super().get_queryset()
+        queryset = self.scope_by_department(super().get_queryset())
         vehicle_type = self.request.query_params.get('type')
         if vehicle_type:
             queryset = queryset.filter(type=vehicle_type)
@@ -110,10 +112,12 @@ class VehicleViewSet(viewsets.ModelViewSet):
                     continue
             else:
                 row.pop('sub_type', None)
+            if not resolve_department_name(row, i, errors):
+                continue
             if 'opal_certified' in row:
                 row['opal_certified'] = str(
                     row['opal_certified']).lower() in ('true', '1', 'yes')
-            ser = VehicleSerializer(data=row)
+            ser = VehicleSerializer(data=row, context={'request': request})
             if ser.is_valid():
                 ser.save()
                 created += 1
@@ -127,6 +131,7 @@ class TruckTrailerPairingViewSet(viewsets.ModelViewSet):
     queryset = TruckTrailerPairing.objects.select_related(
         'truck', 'trailer').all()
     serializer_class = TruckTrailerPairingSerializer
+    permission_classes = OPERATIONS_PERMISSIONS
 
     def get_queryset(self):
         queryset = super().get_queryset()

@@ -1,6 +1,8 @@
 from rest_framework import viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
+from apps.core.permissions import OPERATIONS_PERMISSIONS
+from apps.core.viewsets import DepartmentScopedMixin, resolve_department_name
 from .models import Nationality, Driver, DriverProjectAssignment, DriverLeave
 from .serializers import NationalitySerializer, DriverSerializer, DriverProjectAssignmentSerializer, DriverLeaveSerializer
 
@@ -27,8 +29,8 @@ class NationalityViewSet(viewsets.ModelViewSet):
         return Response({'created': created, 'errors': errors})
 
 
-class DriverViewSet(viewsets.ModelViewSet):
-    queryset = Driver.objects.select_related('nationality').all()
+class DriverViewSet(DepartmentScopedMixin, viewsets.ModelViewSet):
+    queryset = Driver.objects.select_related('nationality', 'department').all()
     serializer_class = DriverSerializer
 # below filtering using the status of the drivers.
 
@@ -43,7 +45,7 @@ class DriverViewSet(viewsets.ModelViewSet):
         Driver.objects.filter(status='on_leave').exclude(
             pk__in=on_leave_ids).update(status='active')
 
-        queryset = super().get_queryset()
+        queryset = self.scope_by_department(super().get_queryset())
         status = self.request.query_params.get('status')
         if status:
             queryset = queryset.filter(status=status)
@@ -68,11 +70,13 @@ class DriverViewSet(viewsets.ModelViewSet):
                     errors.append(
                         {'row': i + 1, 'message': f'Nationality "{nat_name}" not found'})
                     continue
+            if not resolve_department_name(row, i, errors):
+                continue
             # opal_certified: accept true/false string
             if 'opal_certified' in row:
                 row['opal_certified'] = str(
                     row['opal_certified']).lower() in ('true', '1', 'yes')
-            ser = DriverSerializer(data=row)
+            ser = DriverSerializer(data=row, context={'request': request})
             if ser.is_valid():
                 ser.save()
                 created += 1
@@ -84,6 +88,7 @@ class DriverViewSet(viewsets.ModelViewSet):
 class DriverLeaveViewSet(viewsets.ModelViewSet):
     queryset = DriverLeave.objects.select_related('driver').all()
     serializer_class = DriverLeaveSerializer
+    permission_classes = OPERATIONS_PERMISSIONS
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -97,6 +102,7 @@ class DriverProjectAssignmentViewSet(viewsets.ModelViewSet):
     queryset = DriverProjectAssignment.objects.select_related(
         'driver', 'project').all()
     serializer_class = DriverProjectAssignmentSerializer
+    permission_classes = OPERATIONS_PERMISSIONS
 # filters active assignments by driver — used for trip assignment mismatch validation in the trip saving logic, can be useful for analytics report in future.
 
     def get_queryset(self):

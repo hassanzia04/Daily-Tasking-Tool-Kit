@@ -56,3 +56,18 @@ export const AuthProvider = ({ children }) => {
 };
 
 export const useAuth = () => useContext(AuthContext);
+
+// Role + department access for the logged-in user (backend enforces the same rules)
+export const useAccess = () => {
+  const { user } = useAuth();
+  const departments = user?.departments || [];
+  return {
+    canEdit: !!user?.can_edit,
+    isHod: !!user?.is_hod,
+    canAccessOperations: !!user?.can_access_operations,
+    allDepartments: !!user?.all_departments,
+    departments,
+    // New drivers/vehicles default here when the user only has one department
+    defaultDepartmentId: departments.length === 1 ? departments[0].id : undefined,
+  };
+};

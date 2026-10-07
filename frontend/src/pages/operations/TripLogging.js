@@ -1,12 +1,12 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   Table, Button, DatePicker, Select, Space, Modal, Drawer,
-  message, Typography, Card, Row, Col, Popconfirm, Spin, Input, InputNumber, Divider, Tag,
+  message, Typography, Card, Row, Col, Popconfirm, Spin, Input, InputNumber, Divider, Tag, Tooltip,
 } from 'antd';
 import {
   PlusOutlined, CopyOutlined, SaveOutlined, DeleteOutlined,
   WarningOutlined, CloudUploadOutlined, UnorderedListOutlined, DownloadOutlined,
-  EditOutlined, CheckOutlined, CloseOutlined,
+  EditOutlined, CheckOutlined, CloseOutlined, SafetyCertificateOutlined,
 } from '@ant-design/icons';
 import * as XLSX from 'xlsx';
 import dayjs from 'dayjs';
@@ -21,6 +21,9 @@ import {
 import useUnsavedWarning from '../../hooks/useUnsavedWarning';
 import { fetchAllPages } from '../../api/pagination';
 import { colors } from '../../theme';
+import { useAccess } from '../../context/AuthContext';
+import { complianceBlock } from '../../api/documents';
+import TripDocumentCheckModal from '../../components/TripDocumentCheckModal';
 
 const { Text, Title } = Typography;
 
@@ -48,6 +51,9 @@ const fmtRev = (n) =>
 
 // ─────────────────────────────────────────────────────────────────────────────
 const TripLogging = () => {
+  const { canEdit } = useAccess();
+  // Trips stopped by the driver/vehicle document check (shown in a dialog)
+  const [blockedTrips, setBlockedTrips] = useState([]);
   const [selectedDate, setSelectedDate] = useState(dayjs());
 
   // AMLS saved + drafts
@@ -137,7 +143,8 @@ const TripLogging = () => {
     (async () => {
       try {
         const [tk, tl, dr, pr, pa, sc, lv] = await Promise.all([
-          getTrucks(), getTrailers(), getDrivers(),
+          getTrucks({ operational: true }), getTrailers({ operational: true }),
+          getDrivers(null, { operational: true }),
           getProjects(), getActivePairings(), getSubcontractors(), getLeaves(),
         ]);
         setTrucks(tk.data.results || tk.data);
@@ -335,7 +342,11 @@ const TripLogging = () => {
       cancelEditTrip(id);
       fetchTrips(selectedDate);
       message.success('Trip updated');
-    } catch { message.error('Failed to save — please try again'); }
+    } catch (err) {
+      const block = complianceBlock(err);
+      if (block) message.error(`Document check: ${block.lines.join('; ')}`, 10);
+      else message.error(extractErrorMsg(err) || 'Failed to save — please try again');
+    }
   };
 
   // ── Subcon row edit mode ──────────────────────────────────────────────────
@@ -414,6 +425,21 @@ const TripLogging = () => {
     return 'Validation error';
   };
 
+  const tripPayload = (row) => ({
+    date: row.date, loading_date: row.loading_date || row.date,
+    truck: row.truck, trailer: row.trailer,
+    driver: row.driver, project: row.project, route: row.route,
+    status: row.status, count: row.count || 1, job_no: row.job_no || '',
+  });
+
+  // HOD: save a blocked draft with an override reason recorded on the trip
+  const handleOverrideSave = async (item, reason) => {
+    await createTrip({ ...item.payload, override_reason: reason });
+    setDraftRows(prev => prev.filter(r => r._key !== item.key));
+    fetchTrips(selectedDate);
+    message.success('Trip saved with HOD override');
+  };
+
   const handleSaveAll = async () => {
     const incompleteAMLS   = draftRows.filter(r => !r.truck || !r.driver || !r.project || !r.route);
     const incompleteSubcon = subconDrafts.filter(r => !r.subcontractor || !r.project || !r.route);
@@ -432,13 +458,8 @@ const TripLogging = () => {
       const results = [];
       for (const row of draftRows) {
         try {
-          await createTrip({
-            date: row.date, loading_date: row.loading_date || row.date,
-            truck: row.truck, trailer: row.trailer,
-            driver: row.driver, project: row.project, route: row.route,
-            status: row.status, count: row.count || 1, job_no: row.job_no || '',
-          });
-          results.push({ status: 'fulfilled', row });
+          const res = await createTrip(tripPayload(row));
+          results.push({ status: 'fulfilled', row, warnings: res.data.compliance_warnings?.length || 0 });
         } catch (err) {
           results.push({ status: 'rejected', reason: err, row });
         }
@@ -466,7 +487,9 @@ const TripLogging = () => {
 
     const [amsResults, subconResults] = await Promise.all([saveAmls(), saveSubcon()]);
 
-    const amsFailures    = amsResults.filter(r => r.status === 'rejected');
+    const amsRejected    = amsResults.filter(r => r.status === 'rejected');
+    const docBlocked     = amsRejected.filter(r => complianceBlock(r.reason));
+    const amsFailures    = amsRejected.filter(r => !complianceBlock(r.reason));
     const subconFailures = subconResults.filter(r => r.status === 'rejected');
     const amsSaved    = amsResults.filter(r => r.status === 'fulfilled').length;
     const subconSaved = subconResults.filter(r => r.status === 'fulfilled').length;
@@ -478,13 +501,28 @@ const TripLogging = () => {
       message.error(`${subcontractors.find(s => s.id === row.subcontractor)?.name || 'Subcon'}: ${extractErrorMsg(reason)}`, 8);
     });
 
+    if (docBlocked.length) {
+      setBlockedTrips(docBlocked.map(({ reason, row }) => {
+        const block = complianceBlock(reason);
+        return {
+          key: row._key,
+          label: `${trucks.find(t => t.id === row.truck)?.reg_no || 'Truck'} · ${allDrivers.find(d => d.id === row.driver)?.full_name || 'Driver'}`,
+          payload: tripPayload(row),
+          issues: block.issues,
+          canOverride: block.canOverride,
+        };
+      }));
+    }
+    const warned = amsResults.filter(r => r.status === 'fulfilled' && r.warnings).length;
+    if (warned) message.warning(`${warned} trip(s) saved with document problems — hover the ⚠ or shield icon on the row for details`, 8);
+
     const totalSaved = amsSaved + subconSaved;
     if (totalSaved > 0) {
       const parts = [];
       if (amsSaved)    parts.push(`${amsSaved} AMLS`);
       if (subconSaved) parts.push(`${subconSaved} Subcon`);
       message.success(`${totalSaved} trip(s) saved (${parts.join(' + ')})`);
-      const failedAmsKeys    = new Set(amsFailures.map(x => x.row._key));
+      const failedAmsKeys    = new Set(amsRejected.map(x => x.row._key));
       const failedSubconKeys = new Set(subconFailures.map(x => x.row._key));
       setDraftRows(prev => prev.filter(r => failedAmsKeys.has(r._key)));
       setSubconDrafts(prev => prev.filter(r => failedSubconKeys.has(r._key)));
@@ -768,7 +806,21 @@ const TripLogging = () => {
             onChange={v => updateEditCopy(row.id, { truck: v })}
             options={editTruckOpts(row.truck)} optionRender={vehicleOptRender}
             filterOption={(i, o) => o.label.toLowerCase().includes(i.toLowerCase())} />;
-        return <Text style={{ color: colors.textPrimary }}>{row.truck_reg}</Text>;
+        const warnings = row.compliance_warnings || [];
+        return (
+          <Space size={4}>
+            <Text style={{ color: colors.textPrimary }}>{row.truck_reg}</Text>
+            {row.compliance_override ? (
+              <Tooltip title={<>HOD override:<br />{warnings.map(w => <div key={`${w.asset}${w.document_type}`}>{w.asset} · {w.document_type} ({w.status})</div>)}</>}>
+                <SafetyCertificateOutlined style={{ color: colors.amber }} />
+              </Tooltip>
+            ) : warnings.length > 0 && (
+              <Tooltip title={<>Document problems when logged:<br />{warnings.map(w => <div key={`${w.asset}${w.document_type}`}>{w.asset} · {w.document_type} ({w.status})</div>)}</>}>
+                <WarningOutlined style={{ color: colors.amber }} />
+              </Tooltip>
+            )}
+          </Space>
+        );
       },
     },
     {
@@ -961,7 +1013,7 @@ const TripLogging = () => {
                 onClick={() => cancelEditTrip(row.id)} />
             </Space>
           );
-        return (
+        return canEdit && (
           <Button type="text" size="small" icon={<EditOutlined />} style={{ color: colors.textSecondary }}
             onClick={() => startEditTrip(row)} />
         );
@@ -1140,7 +1192,7 @@ const TripLogging = () => {
                 onClick={() => cancelEditSubcon(row.id)} />
             </Space>
           );
-        return (
+        return canEdit && (
           <Button type="text" size="small" icon={<EditOutlined />} style={{ color: colors.textSecondary }}
             onClick={() => startEditSubcon(row)} />
         );
@@ -1335,7 +1387,7 @@ const TripLogging = () => {
       </Divider>
 
       <Row justify="space-between" align="middle" style={{ marginBottom: 10 }}>
-        <Space>
+        <Space style={{ visibility: canEdit ? 'visible' : 'hidden' }}>
           <Button icon={<CopyOutlined />} onClick={() => { setCopyDate(dayjs().subtract(1, 'day')); setCopyModalOpen(true); }}
             style={{ background: colors.bgContainer, borderColor: colors.border, color: colors.textSecondary }}>
             Copy Delivered
@@ -1369,7 +1421,7 @@ const TripLogging = () => {
       <Spin spinning={pageLoading}>
         <Table dataSource={amsData} columns={amsColumns} pagination={false} scroll={{ x: 1300 }} size="small"
           rowClassName={row => row._highlight ? 'highlight-reload' : ''}
-          rowSelection={{ selectedRowKeys: selectedKeys, onChange: setSelectedKeys }}
+          rowSelection={canEdit ? { selectedRowKeys: selectedKeys, onChange: setSelectedKeys } : undefined}
           style={{ background: colors.bgContainer, borderRadius: 8, overflow: 'hidden', marginBottom: 32 }}
           locale={{ emptyText: <Text style={{ color: colors.textSecondary }}>No AMLS trips for this date.</Text> }}
         />
@@ -1384,22 +1436,30 @@ const TripLogging = () => {
         </Space>
       </Divider>
 
-      <Row style={{ marginBottom: 10 }}>
-        <Button icon={<PlusOutlined />} onClick={handleSubconAddRow}
-          style={{ borderColor: colors.info, color: colors.info, background: 'transparent' }}>
-          Add Subcon Row
-        </Button>
-      </Row>
+      {canEdit && (
+        <Row style={{ marginBottom: 10 }}>
+          <Button icon={<PlusOutlined />} onClick={handleSubconAddRow}
+            style={{ borderColor: colors.info, color: colors.info, background: 'transparent' }}>
+            Add Subcon Row
+          </Button>
+        </Row>
+      )}
 
       <Spin spinning={pageLoading}>
         <Table dataSource={subconData} columns={subconColumns} pagination={false} scroll={{ x: 1100 }} size="small"
-          rowSelection={{ selectedRowKeys: subconSelectedKeys, onChange: setSubconSelectedKeys }}
+          rowSelection={canEdit ? { selectedRowKeys: subconSelectedKeys, onChange: setSubconSelectedKeys } : undefined}
           style={{ background: colors.bgContainer, borderRadius: 8, overflow: 'hidden' }}
           locale={{ emptyText: <Text style={{ color: colors.textSecondary }}>No subcontractor trips for this date.</Text> }}
         />
       </Spin>
 
       {/* ── Copy Delivered modal ─────────────────────────────────────────── */}
+      <TripDocumentCheckModal
+        blocked={blockedTrips}
+        onClose={() => setBlockedTrips([])}
+        onOverrideSave={handleOverrideSave}
+      />
+
       <Modal
         title={<Text style={{ color: colors.textPrimary }}>Copy delivered trips from a previous date</Text>}
         open={copyModalOpen}

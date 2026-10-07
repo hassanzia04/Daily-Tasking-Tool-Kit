@@ -10,9 +10,11 @@ import {
 } from '../../api/operations';
 import { fetchAllPages } from '../../api/pagination';
 import { colors } from '../../theme';
+import { useAccess } from '../../context/AuthContext';
 import useUnsavedWarning from '../../hooks/useUnsavedWarning';
 
 const Subcontractors = () => {
+  const { canEdit } = useAccess();
   const [data, setData] = useState([]);
   const [loading, setLoading] = useState(true);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -121,7 +123,7 @@ const Subcontractors = () => {
       title: '',
       key: 'actions',
       width: 80,
-      render: (_, record) => (
+      render: (_, record) => canEdit && (
         <Space>
           <Button type="text" size="small" icon={<EditOutlined />} onClick={() => openDrawer(record)} />
           <Popconfirm
@@ -143,9 +145,11 @@ const Subcontractors = () => {
         <span style={{ color: colors.textPrimary, fontSize: 15, fontWeight: 700, letterSpacing: '0.05em' }}>
           SUBCONTRACTORS
         </span>
-        <Button type="primary" icon={<PlusOutlined />} onClick={() => openDrawer()}>
-          Add Subcontractor
-        </Button>
+        {canEdit && (
+          <Button type="primary" icon={<PlusOutlined />} onClick={() => openDrawer()}>
+            Add Subcontractor
+          </Button>
+        )}
       </div>
 
       <Table

@@ -16,9 +16,11 @@ urlpatterns = [
     path('api/admin/users/', UserListView.as_view()),
     path('api/admin/users/<int:pk>/', UserDetailView.as_view()),
     path('api/admin/report-config/', ReportConfigView.as_view()),
+    path('api/core/', include('apps.core.urls')),
     path('api/fleet/', include('apps.fleet.urls')),
     path('api/drivers/', include('apps.drivers.urls')),
     path('api/projects/', include('apps.projects.urls')),
     path('api/operations/', include('apps.operations.urls')),
+    path('api/documents/', include('apps.documents.urls')),
     path('api-auth/', include('rest_framework.urls')),
 ] + static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)

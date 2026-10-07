@@ -12,6 +12,7 @@ import {
 import { fetchAllPages } from '../../api/pagination';
 import CsvUploadModal from '../../components/CsvUploadModal';
 import { colors } from '../../theme';
+import { useAccess } from '../../context/AuthContext';
 import useUnsavedWarning from '../../hooks/useUnsavedWarning';
 
 const PROJECT_CSV_COLUMNS = [
@@ -44,6 +45,7 @@ const ROUTE_CSV_COLUMNS = [
 ];
 
 const RoutesTable = ({ projectId, projectName, routes: initialRoutes, onProjectRefresh }) => {
+  const { canEdit } = useAccess();
   const [routes, setRoutes] = useState(initialRoutes || []);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [routeUploadOpen, setRouteUploadOpen] = useState(false);
@@ -141,7 +143,7 @@ const RoutesTable = ({ projectId, projectName, routes: initialRoutes, onProjectR
       title: '',
       key: 'actions',
       width: 80,
-      render: (_, record) => (
+      render: (_, record) => canEdit && (
         <Space>
           <Button type="text" size="small" icon={<EditOutlined />} onClick={() => openDrawer(record)} />
           <Popconfirm
@@ -170,7 +172,7 @@ const RoutesTable = ({ projectId, projectName, routes: initialRoutes, onProjectR
         <Text style={{ color: colors.textSecondary, fontSize: 12, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
           Routes — {projectName}
         </Text>
-        <Space size={6}>
+        <Space size={6} style={{ display: canEdit ? undefined : 'none' }}>
           <Button size="small" icon={<UploadOutlined />} onClick={() => setRouteUploadOpen(true)}>
             Upload CSV
           </Button>
@@ -222,6 +224,7 @@ const emptyRoute = () => ({ name: '', estimated_distance: null, revenue: null })
 
 // --- Main Projects page ---
 const Projects = () => {
+  const { canEdit } = useAccess();
   const [projects, setProjects] = useState([]);
   const [customers, setCustomers] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -371,7 +374,7 @@ const Projects = () => {
       title: '',
       key: 'actions',
       width: 80,
-      render: (_, record) => (
+      render: (_, record) => canEdit && (
         <Space>
           <Button type="text" size="small" icon={<EditOutlined />} onClick={() => openDrawer(record)} />
           <Popconfirm
@@ -406,10 +409,12 @@ const Projects = () => {
         <span style={{ color: colors.textPrimary, fontSize: 15, fontWeight: 700, letterSpacing: '0.05em' }}>
           PROJECTS & ROUTES
         </span>
-        <Space>
-          <Button icon={<UploadOutlined />} onClick={() => setUploadOpen(true)}>Upload CSV</Button>
-          <Button type="primary" icon={<PlusOutlined />} onClick={() => openDrawer()}>Add Project</Button>
-        </Space>
+        {canEdit && (
+          <Space>
+            <Button icon={<UploadOutlined />} onClick={() => setUploadOpen(true)}>Upload CSV</Button>
+            <Button type="primary" icon={<PlusOutlined />} onClick={() => openDrawer()}>Add Project</Button>
+          </Space>
+        )}
       </div>
 
       {/* Customer filter */}

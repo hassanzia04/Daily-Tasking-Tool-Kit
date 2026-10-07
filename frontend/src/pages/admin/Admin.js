@@ -6,9 +6,17 @@ import {
 import { PlusOutlined, EditOutlined, DeleteOutlined, UserOutlined, MailOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { getUsers, createUser, updateUser, deleteUser, getReportConfig, updateReportConfig } from '../../api/admin';
+import { fetchAllPages } from '../../api/pagination';
 import { colors } from '../../theme';
 
 const { Option } = Select;
+
+const ROLES = [
+  { value: 'hod', label: 'HOD', color: 'gold' },
+  { value: 'management', label: 'Management', color: 'blue' },
+  { value: 'operations', label: 'Operations', color: 'green' },
+];
+const ROLE_BY_VALUE = Object.fromEntries(ROLES.map(r => [r.value, r]));
 
 // ─── Users Tab ───────────────────────────────────────────────────────────────
 
@@ -18,13 +26,16 @@ const UsersTab = () => {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editing, setEditing] = useState(null);
   const [saving, setSaving] = useState(false);
+  const [departments, setDepartments] = useState([]);
   const [form] = Form.useForm();
+  const allDepartments = Form.useWatch('all_departments', form);
 
   const load = async () => {
     setLoading(true);
     try {
-      const res = await getUsers();
+      const [res, depts] = await Promise.all([getUsers(), fetchAllPages('/core/departments/')]);
       setUsers(res.data);
+      setDepartments(depts);
     } catch {
       message.error('Failed to load users');
     } finally {
@@ -37,12 +48,19 @@ const UsersTab = () => {
   const openCreate = () => {
     setEditing(null);
     form.resetFields();
+    form.setFieldsValue({ role: 'operations', all_departments: true, departments: [] });
     setDrawerOpen(true);
   };
 
   const openEdit = (record) => {
     setEditing(record);
-    form.setFieldsValue({ full_name: record.full_name, email: record.email });
+    form.setFieldsValue({
+      full_name: record.full_name,
+      email: record.email,
+      role: record.role,
+      all_departments: record.all_departments,
+      departments: record.departments,
+    });
     setDrawerOpen(true);
   };
 
@@ -56,7 +74,13 @@ const UsersTab = () => {
     setSaving(true);
     try {
       if (editing) {
-        const payload = { full_name: values.full_name, email: values.email };
+        const payload = {
+          full_name: values.full_name,
+          email: values.email,
+          role: values.role,
+          all_departments: values.all_departments,
+          departments: values.departments || [],
+        };
         if (values.password) payload.password = values.password;
         await updateUser(editing.id, payload);
         message.success('User updated');
@@ -111,11 +135,23 @@ const UsersTab = () => {
     },
     {
       title: 'Role',
-      dataIndex: 'is_superuser',
-      width: 100,
-      render: v => v
-        ? <Tag color="gold">Admin</Tag>
-        : <Tag color="default">User</Tag>,
+      dataIndex: 'role',
+      width: 150,
+      render: (v, r) => (
+        <Space size={4}>
+          <Tag color={ROLE_BY_VALUE[v]?.color}>{ROLE_BY_VALUE[v]?.label || v}</Tag>
+          {r.is_superuser && <Tag>Admin</Tag>}
+        </Space>
+      ),
+    },
+    {
+      title: 'Departments',
+      key: 'departments',
+      render: (_, r) => r.all_departments
+        ? <span style={{ color: colors.textSecondary }}>All</span>
+        : r.departments.map(id => (
+          <Tag key={id}>{departments.find(d => d.id === id)?.name || id}</Tag>
+        )),
     },
     {
       title: 'Status',
@@ -218,6 +254,35 @@ const UsersTab = () => {
           >
             <Input.Password autoComplete="new-password" />
           </Form.Item>
+          <Form.Item
+            name="role"
+            label={<span style={{ color: colors.textSecondary }}>Role</span>}
+            rules={[{ required: true, message: 'Required' }]}
+            extra={editing?.is_superuser ? 'Admins always have HOD access.' : 'Management is read-only. Only HOD manages departments.'}
+          >
+            <Select disabled={editing?.is_superuser}>
+              {ROLES.map(r => <Option key={r.value} value={r.value}>{r.label}</Option>)}
+            </Select>
+          </Form.Item>
+          <Form.Item
+            name="all_departments"
+            label={<span style={{ color: colors.textSecondary }}>Access to all departments</span>}
+            valuePropName="checked"
+          >
+            <Switch disabled={editing?.is_superuser} />
+          </Form.Item>
+          {allDepartments === false && (
+            <Form.Item
+              name="departments"
+              label={<span style={{ color: colors.textSecondary }}>Departments</span>}
+              rules={[{ required: true, message: 'Pick at least one department' }]}
+              extra="The user only sees drivers and vehicles in these departments."
+            >
+              <Select mode="multiple" placeholder="Select departments">
+                {departments.map(d => <Option key={d.id} value={d.id}>{d.name}</Option>)}
+              </Select>
+            </Form.Item>
+          )}
         </Form>
       </Drawer>
     </>

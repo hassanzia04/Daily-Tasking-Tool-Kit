@@ -20,6 +20,8 @@ import {
   EditOutlined,
   DeleteOutlined,
   UploadOutlined,
+  SwapOutlined,
+  FileProtectOutlined,
 } from "@ant-design/icons";
 import dayjs from "dayjs";
 import {
@@ -32,7 +34,11 @@ import {
   bulkCreateVehicles,
 } from "../../api/fleet";
 import { fetchAllPages } from "../../api/pagination";
+import { errorText } from "../../api/core";
+import { useAccess } from "../../context/AuthContext";
 import CsvUploadModal from "../../components/CsvUploadModal";
+import DepartmentTransferModal from "../../components/DepartmentTransferModal";
+import AssetDocumentsModal from "../../components/AssetDocumentsModal";
 import { colors } from "../../theme";
 import useUnsavedWarning from "../../hooks/useUnsavedWarning";
 
@@ -53,11 +59,17 @@ const CSV_COLUMNS = [
   },
   { key: "year", label: "Year", required: true, hint: "e.g. 2020" },
   { key: "opal_certified", label: "OPAL Certified", hint: "true / false" },
+  { key: "department", label: "Department", hint: "Blank = default department" },
 ];
 
 const { Option } = Select;
 
 const Vehicles = () => {
+  const { canEdit, canAccessOperations, defaultDepartmentId } = useAccess();
+  const [departments, setDepartments] = useState([]);
+  const [departmentFilter, setDepartmentFilter] = useState(null);
+  const [transferring, setTransferring] = useState(null);
+  const [documentsFor, setDocumentsFor] = useState(null);
   const [vehicles, setVehicles] = useState([]);
   const [makes, setMakes] = useState([]);
   const [configs, setConfigs] = useState([]);
@@ -86,18 +98,21 @@ const Vehicles = () => {
   const load = async () => {
     setLoading(true);
     try {
-      const [v, m, c, s, p] = await Promise.all([
+      // Pairings are operations data — documents-only users don't load them
+      const [v, m, c, s, p, d] = await Promise.all([
         fetchAllPages("/fleet/vehicles/"),
         fetchAllPages("/fleet/makes/"),
         fetchAllPages("/fleet/configs/"),
         fetchAllPages("/fleet/subtypes/"),
-        fetchAllPages("/fleet/pairings/"),
+        canAccessOperations ? fetchAllPages("/fleet/pairings/") : [],
+        fetchAllPages("/core/departments/"),
       ]);
       setVehicles(v);
       setMakes(m);
       setConfigs(c);
       setSubTypes(s);
       setPairings(p);
+      setDepartments(d);
     } catch {
       message.error("Failed to load data");
     } finally {
@@ -107,10 +122,14 @@ const Vehicles = () => {
 
   useEffect(() => {
     load();
-  }, []);
+  }, []); // eslint-disable-line
 
-  const trucks = vehicles.filter((v) => v.type === "truck");
-  const trailers = vehicles.filter((v) => v.type === "trailer");
+  const inDepartment = (v) => !departmentFilter || v.department === departmentFilter;
+  const trucks = vehicles.filter((v) => v.type === "truck" && inDepartment(v));
+  const trailers = vehicles.filter((v) => v.type === "trailer" && inDepartment(v));
+  // Pairings are an operations record — only vehicles in departments that log operations
+  const opTrucks = trucks.filter((v) => v.department_logs_operations);
+  const opTrailers = trailers.filter((v) => v.department_logs_operations);
 
   // Filtered lookup options by selected vehicle type
   const filteredMakes = makes.filter((m) => m.vehicle_type === formType);
@@ -123,7 +142,11 @@ const Vehicles = () => {
     setFormType(type);
     setEditing(record);
     form.resetFields();
-    form.setFieldsValue(record ? { ...record } : { type });
+    form.setFieldsValue(
+      record
+        ? { ...record }
+        : { type, department: defaultDepartmentId ?? departments.find((d) => d.is_default)?.id },
+    );
     setDrawerOpen(true);
   };
 
@@ -154,8 +177,8 @@ const Vehicles = () => {
       message.success("Saved");
       closeDrawer();
       load();
-    } catch {
-      message.error("Failed to save");
+    } catch (err) {
+      message.error(errorText(err));
     } finally {
       setSaving(false);
     }
@@ -220,11 +243,19 @@ const Vehicles = () => {
       message.success("Saved");
       closePairingDrawer();
       load();
-    } catch {
-      message.error("Failed to save");
+    } catch (err) {
+      message.error(errorText(err));
     } finally {
       setPairingSaving(false);
     }
+  };
+
+  // A truck's documents are shown with its currently paired trailer
+  const openDocuments = (record) => {
+    const pairing = pairings.find((p) => p.is_active && (p.truck === record.id || p.trailer === record.id));
+    const ids = pairing ? [pairing.truck, pairing.trailer] : [record.id];
+    const title = pairing ? `${pairing.truck_reg} + ${pairing.trailer_reg} — Documents` : `${record.reg_no} — Documents`;
+    setDocumentsFor({ title, assets: { vehicles: ids } });
   };
 
   // --- Columns ---
@@ -283,25 +314,56 @@ const Vehicles = () => {
       render: (v) => (v ? <Tag color="gold">OPAL</Tag> : null),
     },
     {
+      title: "Department",
+      dataIndex: "department_name",
+      key: "department_name",
+      sorter: (a, b) =>
+        (a.department_name || "").localeCompare(b.department_name || ""),
+      render: (t, r) => (
+        <span style={{ color: r.department_logs_operations ? colors.textPrimary : colors.textSecondary }}>
+          {t}
+          {!r.department_logs_operations && <Tag style={{ marginLeft: 6 }}>Docs only</Tag>}
+        </span>
+      ),
+    },
+    {
       title: "",
       key: "actions",
-      width: 80,
+      width: canEdit ? 140 : 80,
       render: (_, record) => (
         <Space>
           <Button
             type="text"
             size="small"
-            icon={<EditOutlined />}
-            onClick={() => openDrawer(record)}
+            icon={<FileProtectOutlined />}
+            title="Documents"
+            onClick={() => openDocuments(record)}
           />
-          <Popconfirm
-            title="Delete this vehicle?"
-            onConfirm={() => handleDelete(record.id)}
-            okText="Delete"
-            okButtonProps={{ danger: true }}
-          >
-            <Button type="text" size="small" danger icon={<DeleteOutlined />} />
-          </Popconfirm>
+          <Button
+            type="text"
+            size="small"
+            icon={<SwapOutlined />}
+            title="Department & transfers"
+            onClick={() => setTransferring(record)}
+          />
+          {canEdit && (
+            <>
+              <Button
+                type="text"
+                size="small"
+                icon={<EditOutlined />}
+                onClick={() => openDrawer(record)}
+              />
+              <Popconfirm
+                title="Delete this vehicle?"
+                onConfirm={() => handleDelete(record.id)}
+                okText="Delete"
+                okButtonProps={{ danger: true }}
+              >
+                <Button type="text" size="small" danger icon={<DeleteOutlined />} />
+              </Popconfirm>
+            </>
+          )}
         </Space>
       ),
     },
@@ -363,7 +425,7 @@ const Vehicles = () => {
       title: "",
       key: "actions",
       width: 80,
-      render: (_, record) => (
+      render: (_, record) => canEdit && (
         <Space size={0}>
           <Button
             type="text"
@@ -413,7 +475,7 @@ const Vehicles = () => {
         />
       ),
     },
-    {
+    canAccessOperations && {
       key: "pairings",
       label: `Pairings (${pairings.filter((p) => p.is_active).length} active)`,
       children: (
@@ -427,7 +489,7 @@ const Vehicles = () => {
         />
       ),
     },
-  ];
+  ].filter(Boolean);
 
   const handleBulkUpload = async (rows) => {
     const res = await bulkCreateVehicles(rows);
@@ -456,7 +518,22 @@ const Vehicles = () => {
           VEHICLES
         </span>
         <Space>
-          {activeTab !== "pairings" && (
+          {activeTab !== "pairings" && departments.length > 1 && (
+            <Select
+              allowClear
+              placeholder="All departments"
+              value={departmentFilter}
+              onChange={setDepartmentFilter}
+              style={{ minWidth: 180 }}
+            >
+              {departments.map((d) => (
+                <Option key={d.id} value={d.id}>
+                  {d.name}
+                </Option>
+              ))}
+            </Select>
+          )}
+          {canEdit && activeTab !== "pairings" && (
             <Button
               icon={<UploadOutlined />}
               onClick={() => setUploadOpen(true)}
@@ -464,7 +541,7 @@ const Vehicles = () => {
               Upload CSV
             </Button>
           )}
-          {activeTab === "pairings" ? (
+          {!canEdit ? null : activeTab === "pairings" ? (
             <Button
               type="primary"
               icon={<PlusOutlined />}
@@ -602,8 +679,43 @@ const Vehicles = () => {
           >
             <Switch />
           </Form.Item>
+          <Form.Item
+            name="department"
+            label="Department"
+            rules={[{ required: true, message: "Required" }]}
+            extra={editing ? "Use the transfer button to move departments — it keeps the history." : null}
+          >
+            <Select placeholder="Select department" disabled={!!editing}>
+              {departments
+                .filter((d) => d.is_active || d.id === editing?.department)
+                .map((d) => (
+                  <Option key={d.id} value={d.id}>
+                    {d.name}
+                  </Option>
+                ))}
+            </Select>
+          </Form.Item>
         </Form>
       </Drawer>
+
+      <AssetDocumentsModal
+        open={!!documentsFor}
+        title={documentsFor?.title}
+        assets={documentsFor?.assets}
+        onClose={() => setDocumentsFor(null)}
+      />
+
+      <DepartmentTransferModal
+        kind="vehicle"
+        asset={transferring}
+        departments={departments}
+        canEdit={canEdit}
+        onClose={() => setTransferring(null)}
+        onTransferred={() => {
+          setTransferring(null);
+          load();
+        }}
+      />
 
       {/* Pairing Drawer */}
       <Drawer
@@ -637,7 +749,7 @@ const Vehicles = () => {
               optionFilterProp="children"
               placeholder="Select truck"
             >
-              {trucks.map((t) => (
+              {opTrucks.map((t) => (
                 <Option key={t.id} value={t.id}>
                   {t.reg_no}
                 </Option>
@@ -654,7 +766,7 @@ const Vehicles = () => {
               optionFilterProp="children"
               placeholder="Select trailer"
             >
-              {trailers.map((t) => (
+              {opTrailers.map((t) => (
                 <Option key={t.id} value={t.id}>
                   {t.reg_no}
                 </Option>

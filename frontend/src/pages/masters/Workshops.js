@@ -5,6 +5,7 @@ import { createWorkshop, updateWorkshop, deleteWorkshop, bulkCreateWorkshops } f
 import { fetchAllPages } from '../../api/pagination';
 import CsvUploadModal from '../../components/CsvUploadModal';
 import { colors } from '../../theme';
+import { useAccess } from '../../context/AuthContext';
 
 const CSV_COLUMNS = [
   { key: 'name', label: 'Workshop Name', required: true, hint: 'e.g. Al Maha Workshop' },
@@ -12,6 +13,7 @@ const CSV_COLUMNS = [
 ];
 
 const Workshops = () => {
+  const { canEdit } = useAccess();
   const [data, setData] = useState([]);
   const [loading, setLoading] = useState(true);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -94,7 +96,7 @@ const Workshops = () => {
       title: '',
       key: 'actions',
       width: 80,
-      render: (_, record) => (
+      render: (_, record) => canEdit && (
         <Space>
           <Button type="text" size="small" icon={<EditOutlined />} onClick={() => openDrawer(record)} />
           <Popconfirm
@@ -122,10 +124,12 @@ const Workshops = () => {
         <span style={{ color: colors.textPrimary, fontSize: 15, fontWeight: 700, letterSpacing: '0.05em' }}>
           WORKSHOPS
         </span>
-        <Space>
-          <Button icon={<UploadOutlined />} onClick={() => setUploadOpen(true)}>Upload CSV</Button>
-          <Button type="primary" icon={<PlusOutlined />} onClick={() => openDrawer()}>Add Workshop</Button>
-        </Space>
+        {canEdit && (
+          <Space>
+            <Button icon={<UploadOutlined />} onClick={() => setUploadOpen(true)}>Upload CSV</Button>
+            <Button type="primary" icon={<PlusOutlined />} onClick={() => openDrawer()}>Add Workshop</Button>
+          </Space>
+        )}
       </div>
 
       <Table

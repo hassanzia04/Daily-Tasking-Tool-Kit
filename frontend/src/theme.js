@@ -12,7 +12,13 @@ export const colors = {
   info: '#3B82F6',
 };
 
+import { theme } from 'antd';
+
+// darkAlgorithm derives every secondary colour (alerts, tags, disabled text,
+// hover states) for a dark background — without it Ant Design keeps light-mode
+// pastels under white text, which made notices and tags unreadable.
 export const antTheme = {
+  algorithm: theme.darkAlgorithm,
   token: {
     colorPrimary: '#E1C233',
     colorBgBase: '#111827',

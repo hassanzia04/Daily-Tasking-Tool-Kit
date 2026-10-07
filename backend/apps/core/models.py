@@ -1,4 +1,72 @@
-from django.db import models
+from django.conf import settings
+from django.db import models, transaction
+
+
+class Department(models.Model):
+    """Cost centre that owns drivers and vehicles. Only departments that log
+    operations show up in trip logging, attendance, maintenance and reports —
+    the rest are tracked for documents only."""
+    name = models.CharField(max_length=100, unique=True)
+    logs_operations = models.BooleanField(
+        default=False,
+        help_text='Drivers and vehicles appear in trips, attendance, maintenance and operations reports',
+    )
+    opal_only = models.BooleanField(
+        default=False,
+        help_text='Hold every driver and vehicle in this department to the OPAL document set',
+    )
+    is_default = models.BooleanField(
+        default=False,
+        help_text='Used for new drivers/vehicles when no department is given (e.g. CSV uploads)',
+    )
+    alert_recipients = models.TextField(
+        blank=True, default='',
+        help_text='Comma-separated emails for this department\'s document expiry digest',
+    )
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return self.name
+
+    # Only one default department at a time
+    def save(self, *args, **kwargs):
+        with transaction.atomic():
+            if self.is_default:
+                Department.objects.filter(is_default=True).exclude(
+                    pk=self.pk).update(is_default=False)
+            super().save(*args, **kwargs)
+
+    @classmethod
+    def get_default(cls):
+        return cls.objects.filter(is_default=True).first()
+
+    def recipient_list(self):
+        return [r.strip() for r in self.alert_recipients.split(',') if r.strip()]
+
+    class Meta:
+        ordering = ['name']
+
+
+ROLE_CHOICES = [
+    ('hod', 'HOD'),
+    ('management', 'Management'),
+    ('operations', 'Operations'),
+]
+
+
+class UserProfile(models.Model):
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='profile')
+    role = models.CharField(
+        max_length=20, choices=ROLE_CHOICES, default='operations')
+    all_departments = models.BooleanField(
+        default=True, help_text='Sees every department; otherwise only the ones listed')
+    departments = models.ManyToManyField(
+        Department, blank=True, related_name='users')
+
+    def __str__(self):
+        return f"{self.user.username} ({self.get_role_display()})"
 
 
 class ReportConfig(models.Model):

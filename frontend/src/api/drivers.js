@@ -1,8 +1,9 @@
 import api from './axios';
 
 // Drivers
-export const getDrivers = (status) =>
-  api.get(`/drivers/drivers/${status ? `?status=${status}` : ''}`);
+// params.operational: only drivers in departments that log operations
+export const getDrivers = (status, params = {}) =>
+  api.get('/drivers/drivers/', { params: status ? { status, ...params } : params });
 export const createDriver = (data) => api.post('/drivers/drivers/', data);
 export const updateDriver = (id, data) => api.patch(`/drivers/drivers/${id}/`, data);
 export const deleteDriver = (id) => api.delete(`/drivers/drivers/${id}/`);

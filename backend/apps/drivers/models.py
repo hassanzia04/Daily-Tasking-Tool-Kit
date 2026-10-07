@@ -34,11 +34,24 @@ class Driver(models.Model):
     status = models.CharField(
         max_length=20, choices=STATUS_CHOICES, default='active')
     opal_certified = models.BooleanField(default=False)
+    # Current department — history lives in DriverDepartmentAssignment.
+    # Change it through the transfer action, never directly.
+    department = models.ForeignKey(
+        'core.Department', on_delete=models.PROTECT, related_name='drivers')
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     def __str__(self):
         return f"{self.full_name} ({self.civil_id})"
+
+    # Same as Vehicle: first assignment has no start date so backdated trips still count
+    def save(self, *args, **kwargs):
+        is_new = self.pk is None
+        with transaction.atomic():
+            super().save(*args, **kwargs)
+            if is_new:
+                DriverDepartmentAssignment.objects.create(
+                    driver=self, department_id=self.department_id)
 
 
     # Used for calculating age from DOB
@@ -105,3 +118,25 @@ class DriverProjectAssignment(models.Model):
 
     class Meta:
         ordering = ['-assigned_date']
+
+
+class DriverDepartmentAssignment(models.Model):
+    driver = models.ForeignKey(
+        Driver, on_delete=models.CASCADE, related_name='department_assignments')
+    department = models.ForeignKey(
+        'core.Department', on_delete=models.PROTECT, related_name='driver_assignments')
+    start_date = models.DateField(
+        null=True, blank=True, help_text='Blank = since before department tracking began')
+    end_date = models.DateField(
+        null=True, blank=True, help_text='Blank = current department')
+    transferred_by = models.ForeignKey(
+        'auth.User', on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    remarks = models.TextField(blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        status = 'Current' if self.end_date is None else 'Closed'
+        return f"{self.driver.full_name} → {self.department.name} [{status}]"
+
+    class Meta:
+        ordering = ['-created_at']

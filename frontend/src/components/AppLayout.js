@@ -1,5 +1,5 @@
-import React, { useState } from "react";
-import { Layout, Typography, Space, Button, Dropdown, Tooltip, Modal, Form, Input, message } from "antd";
+import React, { useState, useEffect } from "react";
+import { Layout, Typography, Space, Button, Dropdown, Tooltip, Modal, Form, Input, Tag, Badge, message } from "antd";
 import {
   CarOutlined,
   TeamOutlined,
@@ -13,30 +13,41 @@ import {
   BarChartOutlined,
   LockOutlined,
   SettingOutlined,
+  ApartmentOutlined,
+  FileProtectOutlined,
+  InboxOutlined,
+  FolderOpenOutlined,
+  SafetyCertificateOutlined,
+  AuditOutlined,
 } from "@ant-design/icons";
 import { useNavigate, useLocation, Outlet } from "react-router-dom";
-import { useAuth } from "../context/AuthContext";
+import { useAuth, useAccess } from "../context/AuthContext";
 import { colors } from "../theme";
 import api from "../api/axios";
 
 const { Header, Content, Footer } = Layout;
 const { Text } = Typography;
 
+// ops: true → only for users whose departments log operations
 const mastersItems = [
   { key: "/masters/vehicles", icon: <CarOutlined />, label: "Vehicles" },
   { key: "/masters/drivers", icon: <TeamOutlined />, label: "Drivers" },
-  { key: "/masters/customers", icon: <ProjectOutlined />, label: "Customers" },
+  { key: "/masters/departments", icon: <ApartmentOutlined />, label: "Departments" },
+  { key: "/masters/document-types", icon: <FileProtectOutlined />, label: "Document Types" },
+  { key: "/masters/customers", icon: <ProjectOutlined />, label: "Customers", ops: true },
   {
     key: "/masters/projects",
     icon: <FileTextOutlined />,
     label: "Projects & Routes",
+    ops: true,
   },
   {
     key: "/masters/subcontractors",
     icon: <TeamOutlined />,
     label: "Subcontractors",
+    ops: true,
   },
-  { key: "/masters/workshops", icon: <ToolOutlined />, label: "Workshops" },
+  { key: "/masters/workshops", icon: <ToolOutlined />, label: "Workshops", ops: true },
   {
     key: "/masters/nationalities",
     icon: <TeamOutlined />,
@@ -47,6 +58,12 @@ const mastersItems = [
     icon: <ScheduleOutlined />,
     label: "Vehicle Types",
   },
+];
+
+const documentsItems = [
+  { key: "/documents/compliance", icon: <SafetyCertificateOutlined />, label: "Compliance" },
+  { key: "/documents/inbox", icon: <InboxOutlined />, label: "Inbox" },
+  { key: "/documents/records", icon: <FolderOpenOutlined />, label: "Records" },
 ];
 
 const operationsItems = [
@@ -61,6 +78,7 @@ const operationsItems = [
     icon: <ScheduleOutlined />,
     label: "Driver Attendance",
   },
+  { key: "/operations/overrides", icon: <AuditOutlined />, label: "Overrides", badge: true },
 ];
 
 // Active nav tab button style
@@ -79,6 +97,16 @@ const AppLayout = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const { user, logout } = useAuth();
+  const { canEdit, canAccessOperations, isHod } = useAccess();
+
+  // HOD: trip overrides waiting for a decision (refreshed on navigation)
+  const [pendingOverrides, setPendingOverrides] = useState(0);
+  useEffect(() => {
+    if (!isHod || !canAccessOperations) return;
+    api.get("/documents/overrides/", { params: { status: "pending" } })
+      .then((res) => setPendingOverrides(res.data.count ?? (res.data.results || res.data).length))
+      .catch(() => {});
+  }, [isHod, canAccessOperations, location.pathname]);
   const [pwModalOpen, setPwModalOpen] = useState(false);
   const [pwLoading, setPwLoading] = useState(false);
   const [pwForm] = Form.useForm();
@@ -87,6 +115,7 @@ const AppLayout = () => {
   const isOperations = location.pathname.startsWith("/operations");
   const isReports = location.pathname.startsWith("/reports");
   const isAdmin = location.pathname.startsWith("/admin");
+  const isDocuments = location.pathname.startsWith("/documents");
 
   const handleChangePassword = async (values) => {
     setPwLoading(true);
@@ -143,14 +172,14 @@ const AppLayout = () => {
           zIndex: 100,
         }}
       >
-        {/* Left — Brand + Nav */}
-        <Space size={24} align="center">
+        {/* Left — Brand + Nav (shrinks so the sub-nav scrolls instead of pushing the user menu off-screen) */}
+        <div style={{ display: "flex", alignItems: "center", gap: 24, minWidth: 0, flex: 1 }}>
           {/* Brand: logo + App name */}
           <Space
             size={0}
             align="center"
-            style={{ cursor: "pointer", gap: 0 }}
-            onClick={() => navigate("/operations/trips")}
+            style={{ cursor: "pointer", gap: 0, flexShrink: 0 }}
+            onClick={() => navigate("/")}
           >
             {/* App name */}
             <div
@@ -179,10 +208,10 @@ const AppLayout = () => {
           </Space>
 
           {/* Divider */}
-          <div style={{ width: 1, height: 24, background: colors.border }} />
+          <div style={{ width: 1, height: 24, background: colors.border, flexShrink: 0 }} />
 
           {/* Top nav tabs */}
-          <Space size={0}>
+          <Space size={0} style={{ flexShrink: 0 }}>
             <Button
               type="text"
               onClick={() => navigate("/masters/vehicles")}
@@ -196,27 +225,45 @@ const AppLayout = () => {
             </Button>
             <Button
               type="text"
-              onClick={() => navigate("/operations/trips")}
+              icon={<FileProtectOutlined />}
+              onClick={() => navigate("/documents/compliance")}
               style={navTabStyle(
-                isOperations,
+                isDocuments,
                 colors.primary,
                 colors.textSecondary,
               )}
             >
-              OPERATIONS
+              DOCUMENTS
             </Button>
-            <Button
-              type="text"
-              icon={<BarChartOutlined />}
-              onClick={() => navigate("/reports")}
-              style={navTabStyle(
-                isReports,
-                colors.primary,
-                colors.textSecondary,
-              )}
-            >
-              REPORTS
-            </Button>
+            {canAccessOperations && (
+              <>
+                <Button
+                  type="text"
+                  onClick={() => navigate("/operations/trips")}
+                  style={navTabStyle(
+                    isOperations,
+                    colors.primary,
+                    colors.textSecondary,
+                  )}
+                >
+                  <Badge dot={pendingOverrides > 0} offset={[6, -2]}>
+                    <span style={{ color: "inherit" }}>OPERATIONS</span>
+                  </Badge>
+                </Button>
+                <Button
+                  type="text"
+                  icon={<BarChartOutlined />}
+                  onClick={() => navigate("/reports")}
+                  style={navTabStyle(
+                    isReports,
+                    colors.primary,
+                    colors.textSecondary,
+                  )}
+                >
+                  REPORTS
+                </Button>
+              </>
+            )}
             {user?.is_superuser && (
               <Button
                 type="text"
@@ -237,10 +284,10 @@ const AppLayout = () => {
           {isMasters && (
             <>
               <div
-                style={{ width: 1, height: 20, background: colors.border }}
+                style={{ width: 1, height: 20, background: colors.border, flexShrink: 0 }}
               />
-              <Space size={2}>
-                {mastersItems.map((item) => (
+              <div style={{ display: "flex", gap: 2, overflowX: "auto", minWidth: 0, scrollbarWidth: "thin" }}>
+                {mastersItems.filter((item) => canAccessOperations || !item.ops).map((item) => (
                   <Button
                     key={item.key}
                     type="text"
@@ -258,7 +305,33 @@ const AppLayout = () => {
                     {item.label}
                   </Button>
                 ))}
-              </Space>
+              </div>
+            </>
+          )}
+
+          {/* Sub-nav — Documents */}
+          {isDocuments && (
+            <>
+              <div
+                style={{ width: 1, height: 20, background: colors.border, flexShrink: 0 }}
+              />
+              <div style={{ display: "flex", gap: 2, overflowX: "auto", minWidth: 0 }}>
+                {documentsItems.map((item) => (
+                  <Button
+                    key={item.key}
+                    type="text"
+                    icon={item.icon}
+                    onClick={() => navigate(item.key)}
+                    style={{
+                      color: location.pathname.startsWith(item.key) ? colors.primary : colors.textSecondary,
+                      fontSize: 12,
+                      height: 32,
+                    }}
+                  >
+                    {item.label}
+                  </Button>
+                ))}
+              </div>
             </>
           )}
 
@@ -266,9 +339,9 @@ const AppLayout = () => {
           {isOperations && (
             <>
               <div
-                style={{ width: 1, height: 20, background: colors.border }}
+                style={{ width: 1, height: 20, background: colors.border, flexShrink: 0 }}
               />
-              <Space size={2}>
+              <div style={{ display: "flex", gap: 2, overflowX: "auto", minWidth: 0, scrollbarWidth: "thin" }}>
                 {operationsItems.map((item) => (
                   <Button
                     key={item.key}
@@ -284,17 +357,19 @@ const AppLayout = () => {
                       height: 32,
                     }}
                   >
-                    {item.label}
+                    {item.badge && pendingOverrides > 0
+                      ? <Badge count={pendingOverrides} size="small" offset={[8, -2]}><span style={{ color: "inherit" }}>{item.label}</span></Badge>
+                      : item.label}
                   </Button>
                 ))}
-              </Space>
+              </div>
             </>
           )}
-        </Space>
+        </div>
 
         {/* Right — User menu */}
         <Dropdown menu={{ items: userMenuItems }} placement="bottomRight">
-          <Space style={{ cursor: "pointer" }}>
+          <Space style={{ cursor: "pointer", flexShrink: 0, marginLeft: 16 }}>
             <div
               style={{
                 width: 30,
@@ -313,6 +388,7 @@ const AppLayout = () => {
             <Text style={{ color: colors.textSecondary, fontSize: 13 }}>
               {user?.full_name || user?.username}
             </Text>
+            {!canEdit && <Tag style={{ marginInlineEnd: 0 }}>Read-only</Tag>}
             <DownOutlined
               style={{ color: colors.textSecondary, fontSize: 10 }}
             />

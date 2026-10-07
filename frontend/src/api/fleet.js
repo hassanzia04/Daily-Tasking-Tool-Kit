@@ -1,9 +1,11 @@
 import api from './axios';
 
 // Vehicles
-export const getTrucks = () => api.get('/fleet/vehicles/?type=truck');
-export const getTrailers = () => api.get('/fleet/vehicles/?type=trailer');
-export const getVehicles = (type) => api.get(`/fleet/vehicles/${type ? `?type=${type}` : ''}`);
+// params.operational: only vehicles in departments that log operations (trip/maintenance dropdowns)
+export const getTrucks = (params = {}) => api.get('/fleet/vehicles/', { params: { type: 'truck', ...params } });
+export const getTrailers = (params = {}) => api.get('/fleet/vehicles/', { params: { type: 'trailer', ...params } });
+export const getVehicles = (type, params = {}) =>
+  api.get('/fleet/vehicles/', { params: type ? { type, ...params } : params });
 export const createVehicle = (data) => api.post('/fleet/vehicles/', data);
 export const updateVehicle = (id, data) => api.patch(`/fleet/vehicles/${id}/`, data);
 export const deleteVehicle = (id) => api.delete(`/fleet/vehicles/${id}/`);

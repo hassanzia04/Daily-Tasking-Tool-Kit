@@ -6,6 +6,7 @@ import { createCustomer, updateCustomer, deleteCustomer, bulkCreateCustomers } f
 import { fetchAllPages } from '../../api/pagination';
 import CsvUploadModal from '../../components/CsvUploadModal';
 import { colors } from '../../theme';
+import { useAccess } from '../../context/AuthContext';
 import useUnsavedWarning from '../../hooks/useUnsavedWarning';
 
 const CSV_COLUMNS = [
@@ -16,6 +17,7 @@ const CSV_COLUMNS = [
 const { Option } = Select;
 
 const Customers = () => {
+  const { canEdit } = useAccess();
   const [data, setData] = useState([]);
   const [loading, setLoading] = useState(true);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -108,7 +110,7 @@ const Customers = () => {
       title: '',
       key: 'actions',
       width: 80,
-      render: (_, record) => (
+      render: (_, record) => canEdit && (
         <Space>
           <Button type="text" size="small" icon={<EditOutlined />} onClick={() => openDrawer(record)} />
           <Popconfirm
@@ -136,10 +138,12 @@ const Customers = () => {
         <span style={{ color: colors.textPrimary, fontSize: 15, fontWeight: 700, letterSpacing: '0.05em' }}>
           CUSTOMERS
         </span>
-        <Space>
-          <Button icon={<UploadOutlined />} onClick={() => setUploadOpen(true)}>Upload CSV</Button>
-          <Button type="primary" icon={<PlusOutlined />} onClick={() => openDrawer()}>Add Customer</Button>
-        </Space>
+        {canEdit && (
+          <Space>
+            <Button icon={<UploadOutlined />} onClick={() => setUploadOpen(true)}>Upload CSV</Button>
+            <Button type="primary" icon={<PlusOutlined />} onClick={() => openDrawer()}>Add Customer</Button>
+          </Space>
+        )}
       </div>
 
       <Table

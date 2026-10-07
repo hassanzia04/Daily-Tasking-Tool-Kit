@@ -31,6 +31,7 @@ INSTALLED_APPS = [
     'apps.drivers',
     'apps.projects',
     'apps.operations',
+    'apps.documents',
 ]
 
 MIDDLEWARE = [
@@ -90,6 +91,24 @@ STATIC_ROOT = os.path.join(BASE_DIR, 'staticfiles')
 MEDIA_URL = '/media/'
 MEDIA_ROOT = os.path.join(BASE_DIR, 'media')
 
+# Driver/vehicle documents (civil IDs, medical reports…) — never under MEDIA_ROOT,
+# only served through the login-checked /api/documents/ endpoints.
+PRIVATE_MEDIA_ROOT = env('PRIVATE_MEDIA_ROOT', default=os.path.join(BASE_DIR, 'private_media'))
+
+# OCI Object Storage for driver/vehicle documents — same settings as the FFD
+# Tracker app. Leave OCI_NAMESPACE empty to keep files on local disk (dev).
+# Auth is Instance Principals: no access keys here.
+OCI_NAMESPACE = env('OCI_NAMESPACE', default='')
+OCI_BUCKET_NAME = env('OCI_BUCKET_NAME', default='transport-documents')
+OCI_REGION = env('OCI_REGION', default='me-dubai-1')
+OCI_OBJECT_PREFIX = env('OCI_OBJECT_PREFIX', default='')   # e.g. "transport/" if the bucket is shared
+
+# AI document reader
+ANTHROPIC_API_KEY = env('ANTHROPIC_API_KEY', default='')
+DOCUMENT_AI_MODEL = env('DOCUMENT_AI_MODEL', default='claude-sonnet-5-5')
+DOCUMENT_AI_MAX_PAGES_PER_CALL = env.int('DOCUMENT_AI_MAX_PAGES_PER_CALL', default=20)
+DOCUMENT_UPLOAD_MAX_MB = env.int('DOCUMENT_UPLOAD_MAX_MB', default=40)
+
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
 # Django REST Framework
@@ -100,6 +119,7 @@ REST_FRAMEWORK = {
     ],
     'DEFAULT_PERMISSION_CLASSES': [
         'rest_framework.permissions.IsAuthenticated',
+        'apps.core.permissions.RoleWriteAccess',
     ],
     'DEFAULT_PAGINATION_CLASS': 'rest_framework.pagination.PageNumberPagination',
     'PAGE_SIZE': 500,

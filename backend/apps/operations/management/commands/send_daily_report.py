@@ -7,9 +7,10 @@ from django.conf import settings
 from django.db.models import Sum, Count, Q, F, ExpressionWrapper, DecimalField
 from django.db.models.functions import Coalesce
 
-from apps.operations.models import Trip, SubcontractorTrip, DriverAttendance, Maintenance
+from apps.operations.models import Trip, SubcontractorTrip, Maintenance
 from apps.fleet.models import Vehicle
-from apps.drivers.models import Driver
+from apps.core.departments import operational_vehicle_ids, operational_driver_ids
+from apps.operations.driver_status import driver_day_breakdown
 
 EFFECTIVE_REVENUE = ExpressionWrapper(
     F('revenue') * F('count'), output_field=DecimalField())
@@ -68,27 +69,22 @@ def build_report_data(report_date):
     subcon_on_trip = active_subcon.aggregate(total=Coalesce(Sum('count'), 0))['total']
     revenue_per_km = float(amls_revenue) / float(amls_kms) if amls_kms else 0
 
-    total_trucks = Vehicle.objects.filter(type='truck').count()
-    vor_truck_ids = _vor_ids_on_date('truck', report_date)
+    # Only vehicles/drivers in a department that logs operations on this date
+    op_vehicle_ids = operational_vehicle_ids(report_date)
+    op_driver_ids = operational_driver_ids(report_date)
+    total_trucks = Vehicle.objects.filter(
+        type='truck', id__in=op_vehicle_ids).count()
+    vor_truck_ids = _vor_ids_on_date('truck', report_date) & op_vehicle_ids
     truck_ids_on_trip = set(active_trips.values_list('truck_id', flat=True))
     vor_trucks = len(vor_truck_ids)
     idle_trucks = max(0, total_trucks - len(truck_ids_on_trip) - vor_trucks)
 
-    # Match DailyReportView: include on_leave drivers in total
-    total_drivers = Driver.objects.filter(status__in=['active', 'on_leave']).count()
+    # Same breakdown as DailyReportView — no attendance entry counts as idle,
+    # so on trip + idle + leave + unavailable = total
     driver_ids_on_trip = set(active_trips.values_list('driver_id', flat=True))
-    attendance = DriverAttendance.objects.filter(
-        date=report_date, driver__status='active')
-    idle_count = attendance.filter(status='idle').exclude(
-        driver_id__in=driver_ids_on_trip).count()
-    unavailable_qs = attendance.exclude(status='idle').exclude(
-        driver_id__in=driver_ids_on_trip)
-    unavailable_count = unavailable_qs.count()
-    unavailable_drivers = [
-        {'name': a.driver.full_name, 'status': a.get_status_display(),
-         'remarks': a.remarks}
-        for a in unavailable_qs.select_related('driver').order_by('driver__full_name')
-    ]
+    breakdown = driver_day_breakdown(report_date, op_driver_ids, driver_ids_on_trip)
+    total_drivers = breakdown['total']
+    unavailable_drivers = breakdown['unavailable_list']
 
     mtd_trips = Trip.objects.filter(
         offloading_date__gte=mtd_start, offloading_date__lte=report_date, status='delivery')
@@ -137,9 +133,10 @@ def build_report_data(report_date):
         'vor_trucks': vor_trucks,
         'idle_trucks': idle_trucks,
         'total_drivers': total_drivers,
-        'drivers_on_trip': len(driver_ids_on_trip),
-        'idle_drivers': idle_count,
-        'unavailable_drivers': unavailable_count,
+        'drivers_on_trip': breakdown['counts']['on_trip'],
+        'idle_drivers': breakdown['counts']['idle'],
+        'leave_drivers': breakdown['counts']['annual_leave'],
+        'unavailable_drivers': breakdown['counts']['unavailable'],
         'unavailable_list': unavailable_drivers,
         'mtd_amls_trips': mtd_amls['trips'],
         'mtd_amls_revenue': mtd_amls['revenue'],
@@ -169,7 +166,7 @@ def get_ai_summary(d):
             f"Idle: {d['idle_trucks']} | VOR: {d['vor_trucks']} of {d['total_trucks']} total\n\n"
             f"REVENUE: AMLS OMR {d['amls_revenue']:.3f} | Subcon OMR {d['subcon_revenue']:.3f}\n"
             f"KMs: {d['amls_kms']:.0f} km | Revenue/KM: OMR {d['revenue_per_km']:.3f}\n\n"
-            f"DRIVERS: Active {d['total_drivers']} | On trip {d['drivers_on_trip']} | Idle {d['idle_drivers']} | Unavailable {d['unavailable_drivers']}\n\n"
+            f"DRIVERS: Active {d['total_drivers']} | On trip {d['drivers_on_trip']} | Idle {d['idle_drivers']} | Annual leave {d['leave_drivers']} | Unavailable {d['unavailable_drivers']}\n\n"
             f"MTD: AMLS {d['mtd_amls_trips']} trips OMR {d['mtd_amls_revenue']:.3f} | Subcon {d['mtd_subcon_trips']} trips OMR {d['mtd_subcon_revenue']:.3f}\n\n"
             f"TOP CUSTOMERS MTD: {top_c}\nTOP DRIVERS MTD: {top_dr}"
         )
@@ -222,6 +219,7 @@ def build_html_email(d, ai_summary, app_url):
     driver_bar = _seg_bar([
         (d['drivers_on_trip'],      '#4FC3F7'),
         (d['idle_drivers'],         '#FFA726'),
+        (d['leave_drivers'],        '#AB47BC'),
         (d['unavailable_drivers'],  '#EF5350'),
     ], d['total_drivers'])
 
@@ -414,6 +412,7 @@ def build_html_email(d, ai_summary, app_url):
               <tr>
                 <td style="color:#4FC3F7;font-size:11px;font-family:Arial,sans-serif;">&#9679; On Trip: {d['drivers_on_trip']}</td>
                 <td style="color:#FFA726;font-size:11px;font-family:Arial,sans-serif;">&#9679; Idle: {d['idle_drivers']}</td>
+                <td style="color:#AB47BC;font-size:11px;font-family:Arial,sans-serif;">&#9679; Leave: {d['leave_drivers']}</td>
                 <td style="color:#EF5350;font-size:11px;font-family:Arial,sans-serif;">&#9679; Unavail: {d['unavailable_drivers']}</td>
               </tr>
             </table>

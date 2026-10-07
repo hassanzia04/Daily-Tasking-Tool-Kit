@@ -13,6 +13,7 @@ import Login from "./pages/Login";
 import TripLogging from "./pages/operations/TripLogging";
 import Maintenance from "./pages/operations/Maintenance";
 import DriverAttendance from "./pages/operations/DriverAttendance";
+import Overrides from "./pages/operations/Overrides";
 
 // Masters
 import Vehicles from "./pages/masters/Vehicles";
@@ -23,6 +24,14 @@ import Workshops from "./pages/masters/Workshops";
 import Nationalities from "./pages/masters/Nationalities";
 import Configs from "./pages/masters/Configs";
 import Subcontractors from "./pages/masters/Subcontractors";
+import Departments from "./pages/masters/Departments";
+import DocumentTypes from "./pages/masters/DocumentTypes";
+
+// Documents
+import DocumentInbox from "./pages/documents/Inbox";
+import DocumentReview from "./pages/documents/Review";
+import DocumentRecords from "./pages/documents/Records";
+import DocumentCompliance from "./pages/documents/Compliance";
 
 // Admin
 import Admin from "./pages/admin/Admin";
@@ -48,8 +57,21 @@ const AdminRoute = ({ children }) => {
   const { user, loading } = useAuth();
   if (loading) return null;
   if (!user) return <Navigate to="/login" replace />;
-  return user.is_superuser ? children : <Navigate to="/operations/trips" replace />;
+  return user.is_superuser ? children : <Navigate to="/" replace />;
 };
+
+// Trips, attendance, maintenance, projects and reports — not for documents-only users
+const OperationsRoute = ({ children }) => {
+  const { user } = useAuth();
+  return user?.can_access_operations ? children : <Navigate to="/documents/compliance" replace />;
+};
+
+const HomeRedirect = () => {
+  const { user } = useAuth();
+  return <Navigate to={user?.can_access_operations ? "/operations/trips" : "/documents/compliance"} replace />;
+};
+
+const ops = (element) => <OperationsRoute>{element}</OperationsRoute>;
 
 const router = createBrowserRouter([
   {
@@ -64,51 +86,60 @@ const router = createBrowserRouter([
     ),
     children: [
       // Operations
-      { path: "/operations/trips", element: <TripLogging /> },
-      { path: "/operations/maintenance", element: <Maintenance /> },
-      { path: "/operations/attendance", element: <DriverAttendance /> },
+      { path: "/operations/trips", element: ops(<TripLogging />) },
+      { path: "/operations/maintenance", element: ops(<Maintenance />) },
+      { path: "/operations/attendance", element: ops(<DriverAttendance />) },
+      { path: "/operations/overrides", element: ops(<Overrides />) },
 
       // Masters
       { path: "/masters/vehicles", element: <Vehicles /> },
       { path: "/masters/drivers", element: <Drivers /> },
-      { path: "/masters/customers", element: <Customers /> },
-      { path: "/masters/projects", element: <Projects /> },
-      { path: "/masters/workshops", element: <Workshops /> },
+      { path: "/masters/departments", element: <Departments /> },
+      { path: "/masters/document-types", element: <DocumentTypes /> },
+
+      // Documents
+      { path: "/documents/compliance", element: <DocumentCompliance /> },
+      { path: "/documents/inbox", element: <DocumentInbox /> },
+      { path: "/documents/inbox/:id", element: <DocumentReview /> },
+      { path: "/documents/records", element: <DocumentRecords /> },
+      { path: "/masters/customers", element: ops(<Customers />) },
+      { path: "/masters/projects", element: ops(<Projects />) },
+      { path: "/masters/workshops", element: ops(<Workshops />) },
       { path: "/masters/nationalities", element: <Nationalities /> },
       { path: "/masters/configs", element: <Configs /> },
-      { path: "/masters/subcontractors", element: <Subcontractors /> },
+      { path: "/masters/subcontractors", element: ops(<Subcontractors />) },
 
       // Reports
-      { path: "/reports", element: <ReportsHome /> },
-      { path: "/reports/daily/operations", element: <DailyOperationsReport /> },
+      { path: "/reports", element: ops(<ReportsHome />) },
+      { path: "/reports/daily/operations", element: ops(<DailyOperationsReport />) },
       {
         path: "/reports/daily/maintenance",
-        element: <DailyMaintenanceReport />,
+        element: ops(<DailyMaintenanceReport />),
       },
-      { path: "/reports/daily/attendance", element: <DailyAttendanceReport /> },
+      { path: "/reports/daily/attendance", element: ops(<DailyAttendanceReport />) },
       {
         path: "/reports/monthly/operations",
-        element: <MonthlyOperationsReport />,
+        element: ops(<MonthlyOperationsReport />),
       },
       {
         path: "/reports/monthly/maintenance",
-        element: <MonthlyMaintenanceReport />,
+        element: ops(<MonthlyMaintenanceReport />),
       },
       {
         path: "/reports/monthly/utilization",
-        element: <MonthlyUtilizationReport />,
+        element: ops(<MonthlyUtilizationReport />),
       },
       {
         path: "/reports/monthly/attendance",
-        element: <MonthlyAttendanceReport />,
+        element: ops(<MonthlyAttendanceReport />),
       },
 
       // Admin
       { path: "/admin", element: <AdminRoute><Admin /></AdminRoute> },
 
       // Default
-      { index: true, element: <Navigate to="/operations/trips" replace /> },
-      { path: "*", element: <Navigate to="/operations/trips" replace /> },
+      { index: true, element: <HomeRedirect /> },
+      { path: "*", element: <HomeRedirect /> },
     ],
   },
 ]);

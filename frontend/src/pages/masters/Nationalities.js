@@ -5,6 +5,7 @@ import { createNationality, updateNationality, deleteNationality, bulkCreateNati
 import { fetchAllPages } from '../../api/pagination';
 import CsvUploadModal from '../../components/CsvUploadModal';
 import { colors } from '../../theme';
+import { useAccess } from '../../context/AuthContext';
 
 const { Option } = Select;
 
@@ -14,6 +15,7 @@ const CSV_COLUMNS = [
 ];
 
 const Nationalities = () => {
+  const { canEdit } = useAccess();
   const [data, setData] = useState([]);
   const [loading, setLoading] = useState(true);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -98,7 +100,7 @@ const Nationalities = () => {
       title: '',
       key: 'actions',
       width: 80,
-      render: (_, record) => (
+      render: (_, record) => canEdit && (
         <Space>
           <Button type="text" size="small" icon={<EditOutlined />} onClick={() => openDrawer(record)} />
           <Popconfirm
@@ -126,10 +128,12 @@ const Nationalities = () => {
         <span style={{ color: colors.textPrimary, fontSize: 15, fontWeight: 700, letterSpacing: '0.05em' }}>
           NATIONALITIES
         </span>
-        <Space>
-          <Button icon={<UploadOutlined />} onClick={() => setUploadOpen(true)}>Upload CSV</Button>
-          <Button type="primary" icon={<PlusOutlined />} onClick={() => openDrawer()}>Add Nationality</Button>
-        </Space>
+        {canEdit && (
+          <Space>
+            <Button icon={<UploadOutlined />} onClick={() => setUploadOpen(true)}>Upload CSV</Button>
+            <Button type="primary" icon={<PlusOutlined />} onClick={() => openDrawer()}>Add Nationality</Button>
+          </Space>
+        )}
       </div>
 
       <Table
