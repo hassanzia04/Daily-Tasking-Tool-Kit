@@ -206,42 +206,47 @@ class UserDetailView(APIView):
 
 
 class ReportConfigView(APIView):
+    """Daily operations report + document expiry digest. Both are sent by the
+    worker at these times (Oman time) — see apps/core/scheduler.py."""
     permission_classes = [IsAuthenticated, IsAdminUser]
 
-    def get(self, request):
-        cfg = ReportConfig.get()
-        return Response({
+    @staticmethod
+    def _data(cfg):
+        return {
             'enabled': cfg.enabled,
             'recipients': cfg.recipients,
             'send_hour': cfg.send_hour,
             'send_minute': cfg.send_minute,
-        })
+            'last_sent_on': cfg.last_sent_on,
+            'last_error': cfg.last_error,
+            'digest_enabled': cfg.digest_enabled,
+            'digest_hour': cfg.digest_hour,
+            'digest_minute': cfg.digest_minute,
+            'digest_last_sent_on': cfg.digest_last_sent_on,
+            'digest_last_error': cfg.digest_last_error,
+        }
+
+    def get(self, request):
+        return Response(self._data(ReportConfig.get()))
 
     def patch(self, request):
         cfg = ReportConfig.get()
-
-        if 'enabled' in request.data:
-            cfg.enabled = bool(request.data['enabled'])
+        for field in ('enabled', 'digest_enabled'):
+            if field in request.data:
+                setattr(cfg, field, bool(request.data[field]))
         if 'recipients' in request.data:
             cfg.recipients = request.data['recipients']
-        if 'send_hour' in request.data:
-            hour = int(request.data['send_hour'])
-            if not 0 <= hour <= 23:
-                return Response({'error': 'send_hour must be 0-23.'}, status=400)
-            cfg.send_hour = hour
-        if 'send_minute' in request.data:
-            minute = int(request.data['send_minute'])
-            if not 0 <= minute <= 59:
-                return Response({'error': 'send_minute must be 0-59.'}, status=400)
-            cfg.send_minute = minute
-
+        for field, top in (('send_hour', 23), ('send_minute', 59), ('digest_hour', 23), ('digest_minute', 59)):
+            if field in request.data:
+                try:
+                    value = int(request.data[field])
+                except (TypeError, ValueError):
+                    value = -1
+                if not 0 <= value <= top:
+                    return Response({'error': f'{field} must be 0-{top}.'}, status=400)
+                setattr(cfg, field, value)
         cfg.save()
-        return Response({
-            'enabled': cfg.enabled,
-            'recipients': cfg.recipients,
-            'send_hour': cfg.send_hour,
-            'send_minute': cfg.send_minute,
-        })
+        return Response(self._data(cfg))
 
 
 class DepartmentViewSet(viewsets.ModelViewSet):

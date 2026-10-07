@@ -832,12 +832,8 @@ class SendDailyReportEmailView(APIView):
     permission_classes = [IsAuthenticated, OperationsAccess]
 
     def post(self, request):
-        from django.core.mail import send_mail
-        from django.conf import settings
         from apps.core.models import ReportConfig
-        from apps.operations.management.commands.send_daily_report import (
-            build_report_data, get_ai_summary, build_html_email,
-        )
+        from apps.operations.management.commands.send_daily_report import deliver_daily_report
 
         date_str = request.data.get('date', str(date_type.today()))
         try:
@@ -848,24 +844,11 @@ class SendDailyReportEmailView(APIView):
         recipient_list = ReportConfig.get().recipient_list()
         if not recipient_list:
             return Response(
-                {'error': 'No recipients configured. Set them in Admin > Daily Email Report.'},
+                {'error': 'No recipients configured. Set them in Admin → Email Settings.'},
                 status=400,
             )
 
-        app_url = os.environ.get('APP_URL', 'http://localhost')
-        data = build_report_data(report_date)
-        ai_summary = get_ai_summary(data)
-        html = build_html_email(data, ai_summary, app_url)
-        subject = f'Transport Daily Operations Report — {report_date.strftime("%d %b %Y")}'
-
-        send_mail(
-            subject=subject,
-            message='Please view this email in an HTML-capable email client.',
-            from_email=settings.DEFAULT_FROM_EMAIL,
-            recipient_list=recipient_list,
-            html_message=html,
-            fail_silently=False,
-        )
+        deliver_daily_report(report_date, recipient_list)
 
         return Response({'detail': f'Report sent to {len(recipient_list)} recipient(s).', 'recipients': recipient_list})
 

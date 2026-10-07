@@ -88,6 +88,18 @@ class ReportConfig(models.Model):
         default=0,
         help_text='Minute (0-59) to send the daily report',
     )
+    # Sent by the worker's scheduler (apps/core/scheduler.py) — once per day
+    last_sent_on = models.DateField(null=True, blank=True)
+    last_attempt_at = models.DateTimeField(null=True, blank=True)
+    last_error = models.TextField(blank=True, default='')
+
+    # Document expiry digest — recipients are set per department
+    digest_enabled = models.BooleanField(default=True)
+    digest_hour = models.PositiveSmallIntegerField(default=10)
+    digest_minute = models.PositiveSmallIntegerField(default=0)
+    digest_last_sent_on = models.DateField(null=True, blank=True)
+    digest_last_attempt_at = models.DateTimeField(null=True, blank=True)
+    digest_last_error = models.TextField(blank=True, default='')
 
     class Meta:
         verbose_name = 'Report Configuration'

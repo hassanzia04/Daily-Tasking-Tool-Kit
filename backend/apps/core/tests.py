@@ -1,4 +1,6 @@
+import io
 from datetime import date, timedelta
+from unittest import mock
 
 from django.contrib.auth.models import User
 from django.test import TestCase
@@ -382,3 +384,93 @@ class DocumentsOnlyIsolationTests(DepartmentFixtures):
         after = self.snapshot()
         for key in before:
             self.assertEqual(before[key], after[key], f'{key} changed after adding a documents-only department')
+
+
+class ScheduledEmailTests(DepartmentFixtures):
+    """The worker sends the daily report and expiry digest once a day at the Admin times."""
+
+    def setUp(self):
+        super().setUp()
+        from apps.core.models import ReportConfig
+        self.cfg = ReportConfig.get()
+        self.cfg.recipients = 'boss@example.com'
+        self.cfg.send_hour, self.cfg.send_minute = 18, 30
+        self.cfg.digest_hour, self.cfg.digest_minute = 10, 0
+        self.cfg.save()
+        self.gt.alert_recipients = 'ops@example.com'
+        self.gt.save()
+        # Something for the digest to report
+        from apps.documents.models import DocumentType
+        from apps.documents.services import save_document
+        save_document(doc_type=DocumentType.objects.get(name='Mulkiya', applies_to='truck'),
+                      asset=self.truck('154 HK'), user=self.ops, pdf_bytes=b'%PDF-1.4\n%%EOF',
+                      expiry_date=self.today - timedelta(days=2))
+
+    def at(self, hour, minute=0, day=None):
+        import datetime as dt
+        from django.utils import timezone
+        day = day or self.today
+        return timezone.make_aware(dt.datetime(day.year, day.month, day.day, hour, minute))
+
+    def tick(self, hour, minute=0, day=None):
+        from apps.core.scheduler import run_due_jobs
+        with mock.patch('apps.operations.management.commands.send_daily_report.get_ai_summary', return_value=''):
+            return run_due_jobs(self.at(hour, minute, day))
+
+    def subjects(self):
+        from django.core import mail
+        return [m.subject for m in mail.outbox]
+
+    def test_each_email_once_a_day_at_its_time(self):
+        self.assertEqual(self.tick(9, 59), {})                       # nothing due yet
+        self.assertIn('expiry_digest', self.tick(10, 0))
+        self.assertEqual(self.tick(10, 1), {})                       # not twice
+        self.assertEqual(len(self.subjects()), 1)
+        self.assertIn('Document Expiry', self.subjects()[0])
+        self.assertIn('daily_report', self.tick(18, 30))
+        self.assertEqual(self.tick(23, 59), {})
+        self.assertEqual(len(self.subjects()), 2)
+        self.assertIn('Daily Operations Report', self.subjects()[1])
+        tomorrow = self.today + timedelta(days=1)
+        self.assertEqual(set(self.tick(19, 0, tomorrow)), {'daily_report', 'expiry_digest'})
+        self.cfg.refresh_from_db()
+        self.assertEqual((self.cfg.last_sent_on, self.cfg.digest_last_sent_on), (tomorrow, tomorrow))
+
+    def test_disabled_not_sent(self):
+        self.cfg.enabled = self.cfg.digest_enabled = False
+        self.cfg.save()
+        self.assertEqual(self.tick(23, 0), {})
+        self.assertEqual(self.subjects(), [])
+
+    def test_failure_retried_after_15_minutes_and_recorded(self):
+        with mock.patch('apps.operations.management.commands.send_daily_report.send_mail',
+                        side_effect=OSError('SMTP down')):
+            self.assertIn('failed', self.tick(18, 30)['daily_report'])
+        self.cfg.refresh_from_db()
+        self.assertIn('SMTP down', self.cfg.last_error)
+        self.assertIsNone(self.cfg.last_sent_on)
+        self.assertNotIn('daily_report', self.tick(18, 40))         # waits 15 minutes
+        self.assertEqual(self.tick(18, 46)['daily_report'], 'sent to 1 recipient(s)')
+        self.cfg.refresh_from_db()
+        self.assertEqual((self.cfg.last_sent_on, self.cfg.last_error), (self.today, ''))
+
+    def test_old_cron_and_worker_never_double_send(self):
+        from django.core.management import call_command
+        with mock.patch('apps.operations.management.commands.send_daily_report.get_ai_summary', return_value=''):
+            call_command('send_daily_report', stdout=io.StringIO())
+            out = io.StringIO()
+            call_command('send_daily_report', stdout=out)           # second cron run the same day
+        self.assertIn('already sent', out.getvalue())
+        self.assertEqual(self.tick(23, 0).get('daily_report'), None)  # worker skips too
+        call_command('send_expiry_digest', stdout=io.StringIO())
+        self.assertEqual(self.tick(23, 0), {})
+        self.assertEqual(len(self.subjects()), 2)
+
+    def test_admin_settings_api(self):
+        client = self.client_for(self.admin)
+        res = client.patch('/api/admin/report-config/', {'digest_hour': 7, 'digest_minute': 15,
+                                                          'digest_enabled': False}, format='json')
+        self.assertEqual((res.data['digest_hour'], res.data['digest_minute'], res.data['digest_enabled']),
+                         (7, 15, False))
+        self.assertEqual(client.patch('/api/admin/report-config/', {'digest_hour': 24},
+                                      format='json').status_code, 400)

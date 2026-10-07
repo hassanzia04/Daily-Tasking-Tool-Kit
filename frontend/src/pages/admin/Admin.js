@@ -291,35 +291,56 @@ const UsersTab = () => {
 
 // ─── Email Report Tab ─────────────────────────────────────────────────────────
 
+// on = the last day this email was handled; error = a failure, or a note such as
+// "skipped — no recipients set" when the day was handled without sending
+const LastSent = ({ on, error }) => {
+  const day = on && (dayjs(on).isSame(dayjs(), 'day') ? 'today' : dayjs(on).format('DD/MM/YYYY'));
+  if (error && on && dayjs(on).isSame(dayjs(), 'day')) {
+    return <span style={{ color: colors.amber, fontSize: 12 }}>Today: {error}</span>;
+  }
+  if (error) return <span style={{ color: colors.error, fontSize: 12 }}>Last attempt failed: {error}</span>;
+  if (!on) return <span style={{ color: colors.textSecondary, fontSize: 12 }}>Not sent yet</span>;
+  return <span style={{ color: colors.success, fontSize: 12 }}>Last sent {day}</span>;
+};
+
 const EmailReportTab = () => {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [status, setStatus] = useState({});
   const [form] = Form.useForm();
+
+  const apply = (data) => {
+    form.setFieldsValue({
+      enabled: data.enabled,
+      recipients: data.recipients ? data.recipients.split(',').map(r => r.trim()).filter(Boolean) : [],
+      send_time: dayjs().hour(data.send_hour).minute(data.send_minute).second(0),
+      digest_enabled: data.digest_enabled,
+      digest_time: dayjs().hour(data.digest_hour).minute(data.digest_minute).second(0),
+    });
+    setStatus(data);
+  };
 
   useEffect(() => {
     getReportConfig()
-      .then(res => {
-        const { enabled, recipients, send_hour, send_minute } = res.data;
-        form.setFieldsValue({
-          enabled,
-          recipients: recipients ? recipients.split(',').map(r => r.trim()).filter(Boolean) : [],
-          send_time: dayjs().hour(send_hour).minute(send_minute).second(0),
-        });
-      })
-      .catch(() => message.error('Failed to load report config'))
+      .then(res => apply(res.data))
+      .catch(() => message.error('Failed to load email settings'))
       .finally(() => setLoading(false));
-  }, [form]);
+  }, [form]); // eslint-disable-line
 
   const handleSave = async (values) => {
     setSaving(true);
     try {
-      await updateReportConfig({
+      const res = await updateReportConfig({
         enabled: values.enabled,
         recipients: (values.recipients || []).join(','),
         send_hour: values.send_time.hour(),
         send_minute: values.send_time.minute(),
+        digest_enabled: values.digest_enabled,
+        digest_hour: values.digest_time.hour(),
+        digest_minute: values.digest_time.minute(),
       });
-      message.success('Report settings saved');
+      apply(res.data);
+      message.success('Email settings saved');
     } catch (err) {
       message.error(err.response?.data?.error || 'Failed to save settings');
     } finally {
@@ -327,48 +348,52 @@ const EmailReportTab = () => {
     }
   };
 
+  const label = (text) => <span style={{ color: colors.textSecondary }}>{text}</span>;
+  const heading = (text, on, error) => (
+    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', margin: '8px 0 12px' }}>
+      <span style={{ color: colors.textPrimary, fontWeight: 700 }}>{text}</span>
+      <LastSent on={on} error={error} />
+    </div>
+  );
+
   return (
-    <div style={{ maxWidth: 480 }}>
-      <p style={{ color: colors.textSecondary, marginBottom: 24, fontSize: 13 }}>
-        Configure whether the automated daily operations report is sent, who receives it, and at what time the cron job should send it.
-        The send time is advisory — update your server cron job to match.
+    <div style={{ maxWidth: 520 }}>
+      <p style={{ color: colors.textSecondary, marginBottom: 20, fontSize: 13 }}>
+        Both emails are sent automatically once a day at the times below (Oman time) — no server setup needed.
+        If the mail server is unreachable, sending is retried every 15 minutes the same day.
       </p>
 
       <Form form={form} layout="vertical" onFinish={handleSave} disabled={loading}>
-        <Form.Item
-          name="enabled"
-          label={<span style={{ color: colors.textSecondary }}>Automated Daily Report</span>}
-          valuePropName="checked"
-        >
+        {heading('Daily Operations Report', status.last_sent_on, status.last_error)}
+        <Form.Item name="enabled" label={label('Send automatically')} valuePropName="checked">
           <Switch checkedChildren="On" unCheckedChildren="Off" />
         </Form.Item>
-
         <Form.Item
           name="recipients"
-          label={<span style={{ color: colors.textSecondary }}>Recipients</span>}
+          label={label('Recipients')}
           help={<span style={{ color: colors.textSecondary, fontSize: 12 }}>Press Enter after each email address</span>}
         >
-          <Select
-            mode="tags"
-            tokenSeparators={[',', ' ']}
-            placeholder="e.g. manager@company.com"
-            open={false}
-            suffixIcon={null}
-          />
+          <Select mode="tags" tokenSeparators={[',', ' ']} placeholder="e.g. manager@company.com" open={false} suffixIcon={null} />
+        </Form.Item>
+        <Form.Item name="send_time" label={label('Send at (Oman time)')} rules={[{ required: true, message: 'Required' }]}>
+          <TimePicker format="HH:mm" minuteStep={5} style={{ width: '100%' }} />
         </Form.Item>
 
-        <Form.Item
-          name="send_time"
-          label={<span style={{ color: colors.textSecondary }}>Send Time (server local time)</span>}
-          rules={[{ required: true, message: 'Required' }]}
-        >
+        <div style={{ borderTop: `1px solid ${colors.border}`, margin: '24px 0 8px' }} />
+        {heading('Document Expiry Digest', status.digest_last_sent_on, status.digest_last_error)}
+        <p style={{ color: colors.textSecondary, fontSize: 12, marginTop: -4 }}>
+          One email per department, sent to the “Expiry Alert Recipients” set under Masters → Departments.
+          Skipped on days with nothing expiring or missing.
+        </p>
+        <Form.Item name="digest_enabled" label={label('Send automatically')} valuePropName="checked">
+          <Switch checkedChildren="On" unCheckedChildren="Off" />
+        </Form.Item>
+        <Form.Item name="digest_time" label={label('Send at (Oman time)')} rules={[{ required: true, message: 'Required' }]}>
           <TimePicker format="HH:mm" minuteStep={5} style={{ width: '100%' }} />
         </Form.Item>
 
         <Form.Item>
-          <Button type="primary" htmlType="submit" loading={saving}>
-            Save Settings
-          </Button>
+          <Button type="primary" htmlType="submit" loading={saving}>Save Settings</Button>
         </Form.Item>
       </Form>
     </div>
@@ -386,7 +411,7 @@ const Admin = () => {
     },
     {
       key: 'email-report',
-      label: <Space><MailOutlined />Daily Email Report</Space>,
+      label: <Space><MailOutlined />Email Settings</Space>,
       children: <EmailReportTab />,
     },
   ];

@@ -488,14 +488,34 @@ def build_html_email(d, ai_summary, app_url):
 </html>'''
 
 
+def deliver_daily_report(report_date, recipient_list):
+    """Build and send the daily operations email (used by the scheduler, this command and Send Now)."""
+    import os
+    app_url = os.environ.get('APP_URL', 'http://localhost')
+    data = build_report_data(report_date)
+    ai_summary = get_ai_summary(data)
+    html = build_html_email(data, ai_summary, app_url)
+    send_mail(
+        subject=f'Transport Daily Operations Report — {report_date.strftime("%d %b %Y")}',
+        message='Please view this email in an HTML-capable email client.',
+        from_email=settings.DEFAULT_FROM_EMAIL,
+        recipient_list=recipient_list,
+        html_message=html,
+        fail_silently=False,
+    )
+
+
 class Command(BaseCommand):
-    help = 'Send daily operations report email'
+    help = ('Send the daily operations report email. Normally sent automatically by the '
+            'worker at the time set in Admin — this command is for manual runs.')
 
     def add_arguments(self, parser):
         parser.add_argument(
             '--date', type=str, help='Date in YYYY-MM-DD format (default: yesterday)')
         parser.add_argument(
             '--to', type=str, help='Comma-separated recipient emails (overrides settings)')
+        parser.add_argument(
+            '--force', action='store_true', help="Send even if today's report already went out")
 
     def handle(self, *args, **options):
         import os
@@ -526,26 +546,23 @@ class Command(BaseCommand):
                 'REPORT_EMAIL_RECIPIENTS in .env, or pass --to')
             return
 
-        app_url = os.environ.get('APP_URL', 'http://localhost')
+        # A routine run (no --date/--to) shares the scheduler's once-a-day record,
+        # so an old cron line and the worker never both send today's report
+        from apps.core import scheduler
+        job = scheduler.JOBS[0]
+        routine = not options['date'] and not options.get('to')
+        if routine and not options['force'] and not scheduler.claim_day(job, report_date, retry=False):
+            self.stdout.write("Today's report was already sent. Use --force to send again.")
+            return
 
-        self.stdout.write(f'Generating report for {report_date}...')
-        data = build_report_data(report_date)
-
-        self.stdout.write('Getting AI summary...')
-        ai_summary = get_ai_summary(data)
-
-        html = build_html_email(data, ai_summary, app_url)
-        subject = f'Transport Daily Operations Report — {report_date.strftime("%d %b %Y")}'
-
-        self.stdout.write(f'Sending to {recipient_list}...')
-        send_mail(
-            subject=subject,
-            message='Please view this email in an HTML-capable email client.',
-            from_email=settings.DEFAULT_FROM_EMAIL,
-            recipient_list=recipient_list,
-            html_message=html,
-            fail_silently=False,
-        )
-
+        self.stdout.write(f'Generating and sending the report for {report_date} to {recipient_list}...')
+        try:
+            deliver_daily_report(report_date, recipient_list)
+        except Exception as exc:
+            if routine:
+                scheduler.mark_failed(job, exc)
+            raise
+        if routine:
+            scheduler.mark_sent(job, report_date)
         self.stdout.write(self.style.SUCCESS(
             f'Report sent successfully to {recipient_list}'))
