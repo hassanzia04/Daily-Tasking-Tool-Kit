@@ -8,6 +8,8 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework.permissions import IsAuthenticated, IsAdminUser
 
+from apps.operations.models import Workshop
+
 from .access import get_profile, scope_queryset, user_access_data
 from .models import Department, ReportConfig, ROLE_CHOICES
 from .permissions import HODWriteAccess
@@ -88,6 +90,7 @@ def _user_data(user):
         'role': 'hod' if user.is_superuser else profile.role,
         'all_departments': user.is_superuser or profile.all_departments,
         'departments': list(profile.departments.values_list('id', flat=True)),
+        'workshop': profile.workshop_id,
     }
 
 
@@ -106,9 +109,22 @@ def _apply_access(user, data):
         departments = list(Department.objects.filter(id__in=ids))
         if len(departments) != len(set(ids)):
             return 'Unknown department.'
-    selected = departments if departments is not None else list(profile.departments.all())
-    if not profile.all_departments and not selected:
-        return 'Pick at least one department, or give access to all departments.'
+    if 'workshop' in data:
+        workshop_id = data['workshop'] or None
+        if workshop_id and not Workshop.objects.filter(id=workshop_id).exists():
+            return 'Unknown workshop.'
+        profile.workshop_id = workshop_id
+    if profile.role == 'workshop':
+        # Workshop users see their workshop's trucks only — departments don't apply
+        if user.is_superuser:
+            return 'Admins always have HOD access.'
+        if not profile.workshop_id:
+            return 'Pick the workshop this Outsourced Maintenance user works for.'
+    else:
+        profile.workshop_id = None
+        selected = departments if departments is not None else list(profile.departments.all())
+        if not profile.all_departments and not selected:
+            return 'Pick at least one department, or give access to all departments.'
     profile.save()
     if departments is not None:
         profile.departments.set(departments)

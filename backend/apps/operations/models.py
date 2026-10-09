@@ -310,6 +310,11 @@ class SubcontractorTrip(models.Model):
     subcontractor = models.ForeignKey(
         Subcontractor, on_delete=models.PROTECT, related_name='trips'
     )
+    # Subcontracted trips have no truck or driver of ours, so they carry the
+    # department they were logged for — users only see their departments' trips
+    department = models.ForeignKey(
+        'core.Department', on_delete=models.PROTECT, related_name='subcon_trips'
+    )
     project = models.ForeignKey(
         'projects.Project', on_delete=models.PROTECT, related_name='subcon_trips'
     )

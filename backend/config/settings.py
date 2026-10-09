@@ -32,6 +32,8 @@ INSTALLED_APPS = [
     'apps.projects',
     'apps.operations',
     'apps.documents',
+    'apps.preventive',
+    'apps.kpis',
 ]
 
 MIDDLEWARE = [
@@ -108,6 +110,14 @@ ANTHROPIC_API_KEY = env('ANTHROPIC_API_KEY', default='')
 DOCUMENT_AI_MODEL = env('DOCUMENT_AI_MODEL', default='claude-sonnet-5-5')
 DOCUMENT_AI_MAX_PAGES_PER_CALL = env.int('DOCUMENT_AI_MAX_PAGES_PER_CALL', default=20)
 DOCUMENT_UPLOAD_MAX_MB = env.int('DOCUMENT_UPLOAD_MAX_MB', default=40)
+
+# IVMS odometers for the preventive maintenance plan. Leave MIX_USERNAME empty
+# to run without MiX (trucks then use manual km readings only).
+MIX_API_URL = env('MIX_API_URL', default='https://api-fmweb.om.mixtelematics.com/WebServices')
+MIX_USERNAME = env('MIX_USERNAME', default='')
+MIX_PASSWORD = env('MIX_PASSWORD', default='')
+MIX_ORGANISATION_ID = env('MIX_ORGANISATION_ID', default='')
+MIX_TIME_ZONE = env('MIX_TIME_ZONE', default='UTC')   # zone MiX trip times are reported in
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 

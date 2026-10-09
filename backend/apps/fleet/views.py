@@ -2,6 +2,7 @@ from rest_framework import viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from apps.core.permissions import OPERATIONS_PERMISSIONS
+from apps.core.scoping import Scope
 from apps.core.viewsets import DepartmentScopedMixin, resolve_department_name
 from .models import VehicleMake, VehicleConfig, VehicleSubType, Vehicle, TruckTrailerPairing
 from .serializers import (
@@ -134,7 +135,7 @@ class TruckTrailerPairingViewSet(viewsets.ModelViewSet):
     permission_classes = OPERATIONS_PERMISSIONS
 
     def get_queryset(self):
-        queryset = super().get_queryset()
+        queryset = Scope(self.request.user).pairings(super().get_queryset())
         if self.request.query_params.get('active_only'):
             # if unpaired is null pairing is active
             queryset = queryset.filter(unpaired_date__isnull=True)

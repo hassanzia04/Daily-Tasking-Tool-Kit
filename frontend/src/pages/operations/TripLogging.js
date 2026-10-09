@@ -51,7 +51,9 @@ const fmtRev = (n) =>
 
 // ─────────────────────────────────────────────────────────────────────────────
 const TripLogging = () => {
-  const { canEdit } = useAccess();
+  const { canEdit, opsDepartments } = useAccess();
+  // Only ask which department a subcontractor trip is for when there's a choice
+  const pickSubconDept = opsDepartments.length > 1;
   // Trips stopped by the driver/vehicle document check (shown in a dialog)
   const [blockedTrips, setBlockedTrips] = useState([]);
   const [selectedDate, setSelectedDate] = useState(dayjs());
@@ -476,6 +478,7 @@ const TripLogging = () => {
             subcontractor: row.subcontractor,
             project: row.project, route: row.route,
             status: row.status, count: row.count || 1,
+            ...(row.department ? { department: row.department } : {}),
           });
           results.push({ status: 'fulfilled', row });
         } catch (err) {
@@ -557,7 +560,7 @@ const TripLogging = () => {
     setSubconDrafts(prev => [...prev, {
       _key: newKey(), _isDraft: true,
       date: ds, loading_date: ds,
-      subcontractor: null, project: null, route: null,
+      subcontractor: null, project: null, route: null, department: null,
       revenue: null, status: 'loading', client_name: '', count: 1,
     }]);
   };
@@ -1063,6 +1066,14 @@ const TripLogging = () => {
         return <Text style={{ color: colors.textPrimary }}>{row.subcontractor_name}</Text>;
       },
     },
+    pickSubconDept && {
+      title: 'Department', width: 150,
+      render: (_, row) => row._isDraft
+        ? <Select size="small" style={{ width: '100%' }} value={row.department} placeholder="Select"
+            onChange={v => updateSubconDraft(row._key, { department: v })}
+            options={opsDepartments.map(d => ({ value: d.id, label: d.name }))} />
+        : <Text style={{ color: colors.textSecondary }}>{row.department_name}</Text>,
+    },
     {
       title: 'Project', width: 140,
       sorter: (a, b) => (a.project_name || '').localeCompare(b.project_name || ''),
@@ -1446,7 +1457,7 @@ const TripLogging = () => {
       )}
 
       <Spin spinning={pageLoading}>
-        <Table dataSource={subconData} columns={subconColumns} pagination={false} scroll={{ x: 1100 }} size="small"
+        <Table dataSource={subconData} columns={subconColumns.filter(Boolean)} pagination={false} scroll={{ x: 1100 }} size="small"
           rowSelection={canEdit ? { selectedRowKeys: subconSelectedKeys, onChange: setSubconSelectedKeys } : undefined}
           style={{ background: colors.bgContainer, borderRadius: 8, overflow: 'hidden' }}
           locale={{ emptyText: <Text style={{ color: colors.textSecondary }}>No subcontractor trips for this date.</Text> }}

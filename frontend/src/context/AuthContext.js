@@ -65,8 +65,17 @@ export const useAccess = () => {
     canEdit: !!user?.can_edit,
     isHod: !!user?.is_hod,
     canAccessOperations: !!user?.can_access_operations,
+    canAccessPreventive: !!user?.can_access_preventive,
+    // KPI report: HOD and the users HOD picked; only HOD sets targets and access
+    canViewKpis: !!user?.can_view_kpis,
+    canManageKpis: !!user?.can_manage_kpis,
+    // Outsourced Maintenance: only the maintenance plan, for their workshop's trucks
+    isWorkshop: !!user?.is_workshop,
+    workshop: user?.workshop || null,
     allDepartments: !!user?.all_departments,
     departments,
+    // Departments this user may log trips for
+    opsDepartments: departments.filter(d => d.logs_operations),
     // New drivers/vehicles default here when the user only has one department
     defaultDepartmentId: departments.length === 1 ? departments[0].id : undefined,
   };

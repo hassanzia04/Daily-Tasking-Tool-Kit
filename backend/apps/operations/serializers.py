@@ -1,6 +1,6 @@
 from rest_framework import serializers
 from django.db.models import Q
-from apps.core.departments import ensure_operational
+from apps.core.departments import ensure_operational, serializer_user
 from .models import Trip, Maintenance, Workshop, DriverAttendance, Subcontractor, SubcontractorTrip
 
 # Operations serializers contain heavy validation because they are the single enforcement
@@ -77,9 +77,9 @@ class TripSerializer(serializers.ModelSerializer):
         # trip is new or its date/people/vehicles change — status updates on an
         # existing trip are never blocked by a later transfer.
         if self.instance is None or {'date', 'driver', 'truck', 'trailer'} & set(data):
-            ensure_operational(driver, date, 'driver')
-            ensure_operational(truck, date, 'truck')
-            ensure_operational(trailer, date, 'trailer')
+            ensure_operational(driver, date, 'driver', serializer_user(self))
+            ensure_operational(truck, date, 'truck', serializer_user(self))
+            ensure_operational(trailer, date, 'trailer', serializer_user(self))
 
         if driver:
             from apps.drivers.models import DriverLeave
@@ -251,7 +251,7 @@ class MaintenanceSerializer(serializers.ModelSerializer):
             return data
 
         if self.instance is None or {'vehicle', 'vor_date'} & set(data):
-            ensure_operational(vehicle, vor_date, 'vehicle')
+            ensure_operational(vehicle, vor_date, 'vehicle', serializer_user(self))
 
         instance_pk = self.instance.pk if self.instance else None
 
@@ -320,6 +320,7 @@ class DriverAttendanceSerializer(serializers.ModelSerializer):
                 data.get('driver') or self.instance.driver,
                 data.get('date') or self.instance.date,
                 'driver',
+                serializer_user(self),
             )
         return data
 
@@ -334,6 +335,7 @@ class SubcontractorSerializer(serializers.ModelSerializer):
 class SubcontractorTripSerializer(serializers.ModelSerializer):
     subcontractor_name = serializers.CharField(
         source='subcontractor.name', read_only=True)
+    department_name = serializers.CharField(source='department.name', read_only=True)
     project_name = serializers.CharField(source='project.name', read_only=True)
     route_name = serializers.CharField(source='route.name', read_only=True)
     customer_name = serializers.CharField(
@@ -344,14 +346,44 @@ class SubcontractorTripSerializer(serializers.ModelSerializer):
         model = SubcontractorTrip
         fields = '__all__'
         read_only_fields = ['trip_no', 'revenue', 'logged_by']
+        extra_kwargs = {'department': {'required': False}}
 
     def get_effective_revenue(self, obj):
         if obj.status == 'delivery':
             return float(obj.revenue) * obj.count
         return 0
 
+    def _validate_department(self, data):
+        """Logged for one of the user's departments that runs operations. Left
+        blank, it is filled in when the user has exactly one such department
+        (or the default department is one of theirs)."""
+        from apps.core.access import scoped_department_ids
+        from apps.core.models import Department
+        user = serializer_user(self)
+        ids = scoped_department_ids(user) if user else None
+        allowed = Department.objects.filter(logs_operations=True, is_active=True)
+        if ids is not None:
+            allowed = allowed.filter(id__in=ids)
+        department = data.get('department')
+        if department is None:
+            if self.instance is not None:
+                return
+            options = list(allowed[:2])
+            default = Department.get_default()
+            if len(options) == 1:
+                department = options[0]
+            elif default and allowed.filter(pk=default.pk).exists():
+                department = default
+            else:
+                raise serializers.ValidationError({'department': 'Pick the department this trip is for.'})
+            data['department'] = department
+        elif not allowed.filter(pk=department.pk).exists():
+            raise serializers.ValidationError(
+                {'department': 'Pick one of your departments that log operations.'})
+
     def validate(self, data):
         from datetime import date as today_date
+        self._validate_department(data)
         date = data.get('date') or (self.instance and self.instance.date)
         if not date:
             return data

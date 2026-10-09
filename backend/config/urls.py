@@ -22,5 +22,7 @@ urlpatterns = [
     path('api/projects/', include('apps.projects.urls')),
     path('api/operations/', include('apps.operations.urls')),
     path('api/documents/', include('apps.documents.urls')),
+    path('api/preventive/', include('apps.preventive.urls')),
+    path('api/kpis/', include('apps.kpis.urls')),
     path('api-auth/', include('rest_framework.urls')),
 ] + static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)

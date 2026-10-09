@@ -15,6 +15,10 @@ class Department(models.Model):
         default=False,
         help_text='Hold every driver and vehicle in this department to the OPAL document set',
     )
+    preventive_maintenance = models.BooleanField(
+        default=False,
+        help_text="Trucks in this department appear in the preventive maintenance plan",
+    )
     is_default = models.BooleanField(
         default=False,
         help_text='Used for new drivers/vehicles when no department is given (e.g. CSV uploads)',
@@ -52,6 +56,7 @@ ROLE_CHOICES = [
     ('hod', 'HOD'),
     ('management', 'Management'),
     ('operations', 'Operations'),
+    ('workshop', 'Outsourced Maintenance'),
 ]
 
 
@@ -64,6 +69,12 @@ class UserProfile(models.Model):
         default=True, help_text='Sees every department; otherwise only the ones listed')
     departments = models.ManyToManyField(
         Department, blank=True, related_name='users')
+    # Outsourced Maintenance users only: the workshop whose trucks they service
+    workshop = models.ForeignKey(
+        'operations.Workshop', on_delete=models.PROTECT,
+        null=True, blank=True, related_name='users')
+    # Picked by HOD on the KPI report — only counts for users with every department
+    kpi_access = models.BooleanField(default=False)
 
     def __str__(self):
         return f"{self.user.username} ({self.get_role_display()})"

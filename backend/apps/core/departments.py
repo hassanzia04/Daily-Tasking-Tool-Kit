@@ -28,29 +28,32 @@ def _covering(queryset, start, end):
     )
 
 
-def _operational_rows(kind, start, end):
+def _operational_rows(kind, start, end, department_ids=None):
+    """department_ids: None = every department; otherwise only those (a user's scope)."""
     model, field = _assignment_model(kind)
     rows = model.objects.filter(department__logs_operations=True)
+    if department_ids is not None:
+        rows = rows.filter(department_id__in=department_ids)
     return _covering(rows, start, end), field
 
 
-def operational_ids(kind, start, end=None):
+def operational_ids(kind, start, end=None, department_ids=None):
     """Ids of vehicles/drivers in an operations department at any point in [start, end]."""
-    rows, field = _operational_rows(kind, start, end or start)
+    rows, field = _operational_rows(kind, start, end or start, department_ids)
     return set(rows.values_list(f'{field}_id', flat=True))
 
 
-def operational_vehicle_ids(start, end=None):
-    return operational_ids('vehicle', start, end)
+def operational_vehicle_ids(start, end=None, department_ids=None):
+    return operational_ids('vehicle', start, end, department_ids)
 
 
-def operational_driver_ids(start, end=None):
-    return operational_ids('driver', start, end)
+def operational_driver_ids(start, end=None, department_ids=None):
+    return operational_ids('driver', start, end, department_ids)
 
 
-def operational_days(kind, start, end):
+def operational_days(kind, start, end, department_ids=None):
     """{asset_id: set of dates in [start, end] it spent in an operations department}."""
-    rows, field = _operational_rows(kind, start, end)
+    rows, field = _operational_rows(kind, start, end, department_ids)
     days = {}
     for r in rows.values(f'{field}_id', 'start_date', 'end_date'):
         first = max(r['start_date'] or start, start)
@@ -69,11 +72,25 @@ def department_on(asset, on_date):
     return row.department if row else None
 
 
-def ensure_operational(asset, on_date, field_name):
-    """Serializer guard: documents-only drivers/vehicles never enter operations."""
+def serializer_user(serializer):
+    request = serializer.context.get('request')
+    return request.user if request else None
+
+
+def ensure_operational(asset, on_date, field_name, user=None):
+    """Serializer guard: documents-only drivers/vehicles never enter operations,
+    and a user restricted to some departments only logs records for theirs."""
     if asset is None or on_date is None:
         return
     department = department_on(asset, on_date)
+    if user is not None:
+        from .access import scoped_department_ids
+        ids = scoped_department_ids(user)
+        if ids is not None and (department is None or department.id not in ids):
+            label = getattr(asset, 'reg_no', None) or asset.full_name
+            # Don't name the other department — the user has no access to it
+            raise serializers.ValidationError({
+                field_name: f'{label} is not in your departments on {on_date}.'})
     if department is None or not department.logs_operations:
         label = getattr(asset, 'reg_no', None) or asset.full_name
         where = f'belongs to {department.name}, which' if department else 'is not in a department that'

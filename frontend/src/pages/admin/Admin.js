@@ -15,6 +15,7 @@ const ROLES = [
   { value: 'hod', label: 'HOD', color: 'gold' },
   { value: 'management', label: 'Management', color: 'blue' },
   { value: 'operations', label: 'Operations', color: 'green' },
+  { value: 'workshop', label: 'Outsourced Maintenance', color: 'purple' },
 ];
 const ROLE_BY_VALUE = Object.fromEntries(ROLES.map(r => [r.value, r]));
 
@@ -27,15 +28,20 @@ const UsersTab = () => {
   const [editing, setEditing] = useState(null);
   const [saving, setSaving] = useState(false);
   const [departments, setDepartments] = useState([]);
+  const [workshops, setWorkshops] = useState([]);
   const [form] = Form.useForm();
   const allDepartments = Form.useWatch('all_departments', form);
+  const role = Form.useWatch('role', form);
 
   const load = async () => {
     setLoading(true);
     try {
-      const [res, depts] = await Promise.all([getUsers(), fetchAllPages('/core/departments/')]);
+      const [res, depts, shops] = await Promise.all([
+        getUsers(), fetchAllPages('/core/departments/'), fetchAllPages('/operations/workshops/'),
+      ]);
       setUsers(res.data);
       setDepartments(depts);
+      setWorkshops(shops);
     } catch {
       message.error('Failed to load users');
     } finally {
@@ -60,6 +66,7 @@ const UsersTab = () => {
       role: record.role,
       all_departments: record.all_departments,
       departments: record.departments,
+      workshop: record.workshop,
     });
     setDrawerOpen(true);
   };
@@ -80,6 +87,7 @@ const UsersTab = () => {
           role: values.role,
           all_departments: values.all_departments,
           departments: values.departments || [],
+          workshop: values.workshop || null,
         };
         if (values.password) payload.password = values.password;
         await updateUser(editing.id, payload);
@@ -147,7 +155,11 @@ const UsersTab = () => {
     {
       title: 'Departments',
       key: 'departments',
-      render: (_, r) => r.all_departments
+      render: (_, r) => r.role === 'workshop'
+        ? <span style={{ color: colors.textSecondary }}>
+            Plan only — {workshops.find(w => w.id === r.workshop)?.name || 'no workshop'}
+          </span>
+        : r.all_departments
         ? <span style={{ color: colors.textSecondary }}>All</span>
         : r.departments.map(id => (
           <Tag key={id}>{departments.find(d => d.id === id)?.name || id}</Tag>
@@ -258,20 +270,37 @@ const UsersTab = () => {
             name="role"
             label={<span style={{ color: colors.textSecondary }}>Role</span>}
             rules={[{ required: true, message: 'Required' }]}
-            extra={editing?.is_superuser ? 'Admins always have HOD access.' : 'Management is read-only. Only HOD manages departments.'}
+            extra={editing?.is_superuser
+              ? 'Admins always have HOD access.'
+              : role === 'workshop'
+                ? 'Sees only the maintenance plan for trucks assigned to their workshop, and can record services and km.'
+                : 'Management is read-only. Only HOD manages departments.'}
           >
             <Select disabled={editing?.is_superuser}>
               {ROLES.map(r => <Option key={r.value} value={r.value}>{r.label}</Option>)}
             </Select>
           </Form.Item>
-          <Form.Item
-            name="all_departments"
-            label={<span style={{ color: colors.textSecondary }}>Access to all departments</span>}
-            valuePropName="checked"
-          >
-            <Switch disabled={editing?.is_superuser} />
-          </Form.Item>
-          {allDepartments === false && (
+          {role === 'workshop' && (
+            <Form.Item
+              name="workshop"
+              label={<span style={{ color: colors.textSecondary }}>Workshop</span>}
+              rules={[{ required: true, message: 'Pick the workshop this user works for' }]}
+            >
+              <Select placeholder="Select workshop" showSearch optionFilterProp="children">
+                {workshops.map(w => <Option key={w.id} value={w.id}>{w.name}</Option>)}
+              </Select>
+            </Form.Item>
+          )}
+          {role !== 'workshop' && (
+            <Form.Item
+              name="all_departments"
+              label={<span style={{ color: colors.textSecondary }}>Access to all departments</span>}
+              valuePropName="checked"
+            >
+              <Switch disabled={editing?.is_superuser} />
+            </Form.Item>
+          )}
+          {role !== 'workshop' && allDepartments === false && (
             <Form.Item
               name="departments"
               label={<span style={{ color: colors.textSecondary }}>Departments</span>}

@@ -15,6 +15,7 @@ from apps.core.departments import (
     operational_vehicle_ids, operational_driver_ids, operational_days,
 )
 from apps.core.permissions import OperationsAccess, OPERATIONS_PERMISSIONS
+from apps.core.scoping import Scope
 from .driver_status import driver_day_breakdown
 from .models import Trip, Maintenance, Workshop, DriverAttendance, Subcontractor, SubcontractorTrip
 from .serializers import (
@@ -67,7 +68,7 @@ class TripViewSet(viewsets.ModelViewSet):
         serializer.save(logged_by=self.request.user)
 
     def get_queryset(self):
-        queryset = super().get_queryset()
+        queryset = Scope(self.request.user).trips(super().get_queryset())
         params = self.request.query_params
 
         if params.get('date'):
@@ -123,7 +124,7 @@ class MaintenanceViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         from django.db.models import Q
-        queryset = super().get_queryset()
+        queryset = Scope(self.request.user).maintenance(super().get_queryset())
         # Filter only vehicles for veiw which are is still active
         if self.request.query_params.get('active_only'):
             queryset = queryset.filter(fix_date__isnull=True)
@@ -173,7 +174,7 @@ class DriverAttendanceViewSet(viewsets.ModelViewSet):
         serializer.save(logged_by=self.request.user)
 
     def get_queryset(self):
-        queryset = super().get_queryset()
+        queryset = Scope(self.request.user).attendance(super().get_queryset())
         date = self.request.query_params.get('date')
         if date:
             queryset = queryset.filter(date=date)
@@ -193,7 +194,7 @@ class SubcontractorViewSet(viewsets.ModelViewSet):
 
 class SubcontractorTripViewSet(viewsets.ModelViewSet):
     queryset = SubcontractorTrip.objects.select_related(
-        'subcontractor', 'project', 'project__customer', 'route', 'logged_by'
+        'subcontractor', 'project', 'project__customer', 'route', 'logged_by', 'department'
     ).all()
     serializer_class = SubcontractorTripSerializer
     permission_classes = OPERATIONS_PERMISSIONS
@@ -202,7 +203,7 @@ class SubcontractorTripViewSet(viewsets.ModelViewSet):
         serializer.save(logged_by=self.request.user)
 
     def get_queryset(self):
-        queryset = super().get_queryset()
+        queryset = Scope(self.request.user).subcon_trips(super().get_queryset())
         params = self.request.query_params
         date = params.get('date')
         if date:
@@ -245,6 +246,7 @@ class DailyReportView(APIView):
     permission_classes = [IsAuthenticated, OperationsAccess]
 
     def get(self, request):
+        sc = Scope(request.user)
         from apps.fleet.models import Vehicle
         from apps.drivers.models import Driver
 
@@ -258,14 +260,14 @@ class DailyReportView(APIView):
 
         # ── AMLS trips ────────────────────────────────────────────────────────
         # Trips loaded on this date (for loading counts)
-        trips = Trip.objects.filter(date=report_date)
+        trips = sc.trips().filter(date=report_date)
         trip_counts = trips.aggregate(
             loaded=Coalesce(Sum('count', filter=Q(status='loading')), 0),
         )
         amls_loaded = trip_counts['loaded']
 
         # All active trips for this date — same-day + carry-forward loading/enroute + delivered today
-        active_trips = Trip.objects.filter(
+        active_trips = sc.trips().filter(
             Q(date=report_date) |
             (Q(date__lt=report_date) & Q(status__in=['loading', 'enroute'])) |
             Q(offloading_date=report_date, status='delivery')
@@ -274,7 +276,7 @@ class DailyReportView(APIView):
             'truck_id').distinct().count()
 
         # Trips offloaded on this date (for delivered count, revenue, KMs)
-        trips_offloaded = Trip.objects.filter(
+        trips_offloaded = sc.trips().filter(
             offloading_date=report_date, status='delivery')
         delivery_agg = trips_offloaded.aggregate(
             revenue=Coalesce(Sum(EFFECTIVE_REVENUE), Decimal('0')),
@@ -287,13 +289,13 @@ class DailyReportView(APIView):
 
         # ── Subcon trips ──────────────────────────────────────────────────────
         # Today's trips — used for loading counts (same-day logs only)
-        subcon_trips = SubcontractorTrip.objects.filter(date=report_date)
+        subcon_trips = sc.subcon_trips().filter(date=report_date)
         subcon_loaded = subcon_trips.aggregate(
             loaded=Coalesce(Sum('count', filter=Q(status='loading')), 0),
         )['loaded']
 
         # Active subcon trips: same-day + carry-forward loading/enroute + delivered today
-        active_subcon = SubcontractorTrip.objects.filter(
+        active_subcon = sc.subcon_trips().filter(
             Q(date=report_date) |
             (Q(date__lt=report_date) & Q(status__in=['loading', 'enroute'])) |
             Q(offloading_date=report_date, status='delivery')
@@ -301,7 +303,7 @@ class DailyReportView(APIView):
         subcon_on_trip = active_subcon.aggregate(
             total=Coalesce(Sum('count'), 0))['total']
 
-        sc_offloaded = SubcontractorTrip.objects.filter(
+        sc_offloaded = sc.subcon_trips().filter(
             offloading_date=report_date, status='delivery')
         subcon_revenue = sc_offloaded.aggregate(revenue=Coalesce(
             Sum(EFFECTIVE_REVENUE), Decimal('0')))['revenue']
@@ -313,7 +315,7 @@ class DailyReportView(APIView):
 
         # ── Fleet ─────────────────────────────────────────────────────────────
         # Only vehicles in a department that logs operations on this date
-        op_vehicle_ids = operational_vehicle_ids(report_date)
+        op_vehicle_ids = sc.operational_vehicle_ids(report_date)
         op_vehicles = Vehicle.objects.filter(id__in=op_vehicle_ids)
         total_trucks = op_vehicles.filter(type='truck').count()
         total_trailers = op_vehicles.filter(type='trailer').count()
@@ -332,7 +334,7 @@ class DailyReportView(APIView):
         # ── Drivers ───────────────────────────────────────────────────────────
         # On trip / leave / unavailable / idle — no attendance entry counts as idle
         from apps.drivers.models import DriverLeave
-        op_driver_ids = operational_driver_ids(report_date)
+        op_driver_ids = sc.operational_driver_ids(report_date)
         driver_ids_on_trip = set(
             active_trips.values_list('driver_id', flat=True))
         breakdown = driver_day_breakdown(report_date, op_driver_ids, driver_ids_on_trip)
@@ -345,9 +347,9 @@ class DailyReportView(APIView):
         local, expat = breakdown['by_category']['local'], breakdown['by_category']['expat']
 
         # ── MTD (offloading_date based — counts what was actually delivered MTD) ──
-        mtd_trips = Trip.objects.filter(
+        mtd_trips = sc.trips().filter(
             offloading_date__gte=mtd_start, offloading_date__lte=report_date, status='delivery')
-        mtd_sc = SubcontractorTrip.objects.filter(
+        mtd_sc = sc.subcon_trips().filter(
             offloading_date__gte=mtd_start, offloading_date__lte=report_date, status='delivery')
 
         mtd_amls = mtd_trips.aggregate(
@@ -359,7 +361,7 @@ class DailyReportView(APIView):
             revenue=Coalesce(Sum(EFFECTIVE_REVENUE), Decimal('0')),
         )
 
-        mtd_att = DriverAttendance.objects.filter(
+        mtd_att = sc.attendance().filter(
             date__gte=mtd_start, date__lte=report_date, driver__status='active'
         )
         dates_so_far = max(1, (report_date - mtd_start).days + 1)
@@ -368,7 +370,7 @@ class DailyReportView(APIView):
                 status__in=['idle', 'annual_leave']).count() / dates_so_far, 1
         )
         # Average operational headcount per day (= plain count when nobody transferred)
-        mtd_member_days = operational_days('driver', mtd_start, report_date)
+        mtd_member_days = sc.operational_days('driver', mtd_start, report_date)
         active_ids = set(Driver.objects.filter(
             status__in=['active', 'on_leave']).values_list('id', flat=True))
         total_active_drivers_mtd = sum(
@@ -376,11 +378,11 @@ class DailyReportView(APIView):
         ) / dates_so_far
         mtd_driver_trip_days = sum(
             d['cnt'] for d in
-            Trip.objects.filter(date__gte=mtd_start, date__lte=report_date)
+            sc.trips().filter(date__gte=mtd_start, date__lte=report_date)
             .values('date').annotate(cnt=Count('driver_id', distinct=True))
         )
         mtd_leave_days = 0
-        for lv in DriverLeave.objects.filter(start_date__lte=report_date, end_date__gte=mtd_start):
+        for lv in sc.leaves().filter(start_date__lte=report_date, end_date__gte=mtd_start):
             member = mtd_member_days.get(lv.driver_id, set())
             mtd_leave_days += sum(
                 1 for d in member if lv.start_date <= d <= lv.end_date)
@@ -548,6 +550,7 @@ class MonthlyReportView(APIView):
     permission_classes = [IsAuthenticated, OperationsAccess]
 
     def get(self, request):
+        sc = Scope(request.user)
         from apps.fleet.models import Vehicle
         from apps.drivers.models import Driver
 
@@ -574,10 +577,10 @@ class MonthlyReportView(APIView):
 
         # ── AMLS trips ────────────────────────────────────────────────────────
         # All trips in month by loading date — used for fleet/idle averages only
-        trips = Trip.objects.filter(date__gte=month_start, date__lte=month_end)
+        trips = sc.trips().filter(date__gte=month_start, date__lte=month_end)
 
         # Delivered trips by offloading date — used for revenue, KMs, trip counts
-        trips_delivered = Trip.objects.filter(
+        trips_delivered = sc.trips().filter(
             offloading_date__gte=month_start, offloading_date__lte=month_end, status='delivery'
         )
         if opal_filter == 'opal':
@@ -600,7 +603,7 @@ class MonthlyReportView(APIView):
             float(total_kms) if total_kms else 0
 
         # ── Subcon trips ──────────────────────────────────────────────────────
-        sc_trips_delivered = SubcontractorTrip.objects.filter(
+        sc_trips_delivered = sc.subcon_trips().filter(
             offloading_date__gte=month_start, offloading_date__lte=month_end, status='delivery'
         )
         sc_agg = sc_trips_delivered.aggregate(
@@ -617,7 +620,7 @@ class MonthlyReportView(APIView):
             type='truck').values_list('id', flat=True))
         truck_member_days = {
             vid: days for vid, days in
-            operational_days('vehicle', month_start, month_end).items()
+            sc.operational_days('vehicle', month_start, month_end).items()
             if vid in truck_ids
         }
         total_trucks = sum(
@@ -627,7 +630,7 @@ class MonthlyReportView(APIView):
             for days in truck_member_days.values()
         ) / total_days
 
-        vor_records = Maintenance.objects.filter(
+        vor_records = sc.maintenance().filter(
             vehicle__type='truck', vor_date__lte=month_end,
             vehicle_id__in=truck_member_days.keys(),
         ).filter(Q(fix_date__isnull=True) | Q(fix_date__gte=month_start))
@@ -640,7 +643,7 @@ class MonthlyReportView(APIView):
         )
         avg_vor_per_day = round(total_vor_days / total_days, 1)
 
-        month_trip_spans = list(Trip.objects.filter(
+        month_trip_spans = list(sc.trips().filter(
             Q(date__gte=month_start, date__lte=month_end) |
             Q(date__lt=month_start, status__in=['loading', 'enroute'])
         ).values('truck_id', 'driver_id', 'date', 'offloading_date'))
@@ -657,7 +660,7 @@ class MonthlyReportView(APIView):
         from apps.drivers.models import DriverLeave as _DriverLeave
         active_driver_ids = set(Driver.objects.filter(
             status__in=['active', 'on_leave']).values_list('id', flat=True))
-        driver_member_days = operational_days('driver', month_start, month_end)
+        driver_member_days = sc.operational_days('driver', month_start, month_end)
         total_drivers = sum(
             1 for did, days in driver_member_days.items()
             if did in active_driver_ids and elapsed_end in days)
@@ -666,7 +669,7 @@ class MonthlyReportView(APIView):
             for did, days in driver_member_days.items() if did in active_driver_ids
         ) / total_days
 
-        monthly_att = DriverAttendance.objects.filter(
+        monthly_att = sc.attendance().filter(
             date__gte=month_start, date__lte=month_end, driver__status='active'
         )
         # unavailable = any status except idle and annual_leave
@@ -684,7 +687,7 @@ class MonthlyReportView(APIView):
             ))
         avg_on_trip_drivers = monthly_driver_trip_days / total_days
         monthly_leave_days = 0
-        for lv in _DriverLeave.objects.filter(start_date__lte=month_end, end_date__gte=month_start):
+        for lv in sc.leaves().filter(start_date__lte=month_end, end_date__gte=month_start):
             member = driver_member_days.get(lv.driver_id, set())
             monthly_leave_days += sum(
                 1 for d in member if lv.start_date <= d <= lv.end_date)
@@ -759,7 +762,7 @@ class MonthlyReportView(APIView):
             else prev_start.strftime('%b %Y')
         )
 
-        prev_delivered = Trip.objects.filter(
+        prev_delivered = sc.trips().filter(
             offloading_date__gte=prev_start, offloading_date__lte=prev_end, status='delivery'
         )
         if opal_filter == 'opal':
@@ -769,7 +772,7 @@ class MonthlyReportView(APIView):
             prev_delivered = prev_delivered.filter(
                 project__opal_requirement='non_opal_only')
 
-        prev_sc_delivered = SubcontractorTrip.objects.filter(
+        prev_sc_delivered = sc.subcon_trips().filter(
             offloading_date__gte=prev_start, offloading_date__lte=prev_end, status='delivery'
         )
         prev_agg = prev_delivered.aggregate(
@@ -781,7 +784,7 @@ class MonthlyReportView(APIView):
             subcon_trips=Coalesce(Sum('count'), 0),
             subcon_revenue=Coalesce(Sum(EFFECTIVE_REVENUE), Decimal('0')),
         )
-        prev_trip_spans = list(Trip.objects.filter(
+        prev_trip_spans = list(sc.trips().filter(
             Q(date__gte=prev_start, date__lte=prev_end) |
             Q(date__lt=prev_start, status__in=['loading', 'enroute'])
         ).values('truck_id', 'date', 'offloading_date'))
@@ -829,6 +832,8 @@ class MonthlyReportView(APIView):
 # ── Manual "Send Now" trigger for the daily email report ─────────────────────
 
 class SendDailyReportEmailView(APIView):
+    # Goes only to the recipients set in Admin — whoever presses the button
+    # never receives it unless they are on that list
     permission_classes = [IsAuthenticated, OperationsAccess]
 
     def post(self, request):
@@ -960,6 +965,7 @@ class UtilizationReportView(APIView):
     permission_classes = [IsAuthenticated, OperationsAccess]
 
     def get(self, request):
+        sc = Scope(request.user)
         from apps.fleet.models import Vehicle
         from apps.drivers.models import Driver
 
@@ -978,13 +984,13 @@ class UtilizationReportView(APIView):
 
         # ── TRUCKS ───────────────────────────────────────────────────────────
         # Days outside a department that logs operations show blank, like future days
-        vehicle_member_days = operational_days('vehicle', month_start, month_end)
+        vehicle_member_days = sc.operational_days('vehicle', month_start, month_end)
         trucks = list(Vehicle.objects.filter(
             type='truck', id__in=vehicle_member_days.keys()
         ).order_by('reg_no').values('id', 'reg_no'))
 
         # Trip days per truck (loading date through offloading date, inclusive)
-        trip_qs = list(Trip.objects.filter(
+        trip_qs = list(sc.trips().filter(
             Q(date__gte=month_start, date__lte=month_end) |
             Q(date__lt=month_start, status__in=['loading', 'enroute'])
         ).values('truck_id', 'date', 'offloading_date'))
@@ -996,7 +1002,7 @@ class UtilizationReportView(APIView):
                     truck_trip_days.add((t['truck_id'], day))
 
         # Maintenance days per truck (expand date ranges)
-        maint_qs = list(Maintenance.objects.filter(
+        maint_qs = list(sc.maintenance().filter(
             vehicle__type='truck',
             vor_date__lte=month_end,
         ).filter(
@@ -1053,7 +1059,7 @@ class UtilizationReportView(APIView):
 
         # ── DRIVERS (include on_leave — their leave days count as Unavailable) ─
         from apps.drivers.models import DriverLeave
-        driver_member_days = operational_days('driver', month_start, month_end)
+        driver_member_days = sc.operational_days('driver', month_start, month_end)
         all_drivers = list(
             Driver.objects.filter(
                 status__in=['active', 'on_leave'], id__in=driver_member_days.keys()
@@ -1061,7 +1067,7 @@ class UtilizationReportView(APIView):
         )
 
         # Driver trip days (loading date through offloading date, inclusive)
-        driver_trip_qs = list(Trip.objects.filter(
+        driver_trip_qs = list(sc.trips().filter(
             Q(date__gte=month_start, date__lte=month_end) |
             Q(date__lt=month_start, status__in=['loading', 'enroute'])
         ).values('driver_id', 'date', 'offloading_date'))
@@ -1072,7 +1078,7 @@ class UtilizationReportView(APIView):
                 if t['date'] <= day_date and (t['offloading_date'] is None or t['offloading_date'] >= day_date):
                     driver_trip_days.add((t['driver_id'], day))
 
-        att_qs = DriverAttendance.objects.filter(
+        att_qs = sc.attendance().filter(
             date__gte=month_start, date__lte=month_end
         ).values('driver_id', 'date', 'status')
         driver_unavail_days = set(
@@ -1082,7 +1088,7 @@ class UtilizationReportView(APIView):
 
         # Annual leave days: {(driver_id, day)} within this month
         driver_leave_days = set()
-        for lv in DriverLeave.objects.filter(
+        for lv in sc.leaves().filter(
             start_date__lte=month_end, end_date__gte=month_start
         ).values('driver_id', 'start_date', 'end_date'):
             for day in days:
@@ -1179,6 +1185,7 @@ class DailyAttendanceReportView(APIView):
     }
 
     def get(self, request):
+        sc = Scope(request.user)
         from apps.drivers.models import Driver
 
         date_str = request.query_params.get('date', str(date_type.today()))
@@ -1188,21 +1195,21 @@ class DailyAttendanceReportView(APIView):
             return Response({'error': 'Invalid date'}, status=400)
 
         from apps.drivers.models import DriverLeave
-        on_leave_ids_for_date = set(DriverLeave.objects.filter(
+        on_leave_ids_for_date = set(sc.leaves().filter(
             start_date__lte=report_date, end_date__gte=report_date
         ).values_list('driver_id', flat=True))
 
         drivers = list(
             Driver.objects.filter(
                 status__in=['active', 'on_leave'],
-                id__in=operational_driver_ids(report_date),
+                id__in=sc.operational_driver_ids(report_date),
             )
             .order_by('full_name')
             .values('id', 'full_name', 'status')
         )
 
         trip_driver_ids = set(
-            Trip.objects.filter(
+            sc.trips().filter(
                 Q(date=report_date) |
                 (Q(date__lt=report_date) & Q(status__in=['loading', 'enroute'])) |
                 Q(offloading_date=report_date, status='delivery')
@@ -1211,7 +1218,7 @@ class DailyAttendanceReportView(APIView):
 
         att_map = {
             r['driver_id']: r
-            for r in DriverAttendance.objects.filter(date=report_date)
+            for r in sc.attendance().filter(date=report_date)
             .values('driver_id', 'status', 'remarks')
         }
 
@@ -1299,6 +1306,7 @@ class MonthlyAttendanceReportView(APIView):
     }
 
     def get(self, request):
+        sc = Scope(request.user)
         from apps.drivers.models import Driver
 
         month_str = request.query_params.get(
@@ -1318,7 +1326,7 @@ class MonthlyAttendanceReportView(APIView):
 
         # Active + on_leave drivers that spent any day of the month in operations
         from apps.drivers.models import DriverLeave
-        driver_member_days = operational_days('driver', month_start, month_end)
+        driver_member_days = sc.operational_days('driver', month_start, month_end)
         drivers = list(
             Driver.objects.filter(
                 status__in=['active', 'on_leave'], id__in=driver_member_days.keys()
@@ -1329,7 +1337,7 @@ class MonthlyAttendanceReportView(APIView):
 
         # Build per-driver set of days on leave within this month
         leave_days_map = {}
-        for leave in DriverLeave.objects.filter(
+        for leave in sc.leaves().filter(
             start_date__lte=month_end, end_date__gte=month_start
         ):
             for day in days:
@@ -1338,7 +1346,7 @@ class MonthlyAttendanceReportView(APIView):
                     leave_days_map.setdefault(leave.driver_id, set()).add(day)
 
         # Trip days: {(driver_id, day)} — includes carry-forward trips spanning into this month
-        all_month_trips = list(Trip.objects.filter(
+        all_month_trips = list(sc.trips().filter(
             Q(date__gte=month_start, date__lte=month_end) |
             Q(date__lt=month_start, status__in=['loading', 'enroute'])
         ).values('driver_id', 'date', 'offloading_date'))
@@ -1353,7 +1361,7 @@ class MonthlyAttendanceReportView(APIView):
         # Attendance records: {(driver_id, day): status}
         att_map = {
             (r['driver_id'], r['date'].day): r['status']
-            for r in DriverAttendance.objects.filter(
+            for r in sc.attendance().filter(
                 date__gte=month_start, date__lte=month_end
             ).values('driver_id', 'date', 'status')
         }
@@ -1443,6 +1451,7 @@ class MaintenanceDailyReportView(APIView):
     permission_classes = [IsAuthenticated, OperationsAccess]
 
     def get(self, request):
+        sc = Scope(request.user)
         date_str = request.query_params.get('date', str(date_type.today()))
         try:
             report_date = date_type.fromisoformat(date_str)
@@ -1451,16 +1460,16 @@ class MaintenanceDailyReportView(APIView):
 
         type_labels = dict(Maintenance.TYPE_CHOICES)
 
-        op_vehicle_ids = operational_vehicle_ids(report_date)
-        active = Maintenance.objects.filter(
+        op_vehicle_ids = sc.operational_vehicle_ids(report_date)
+        active = sc.maintenance().filter(
             vor_date__lte=report_date, vehicle_id__in=op_vehicle_ids
         ).filter(
             Q(fix_date__isnull=True) | Q(fix_date__gte=report_date)
         ).select_related('vehicle', 'vehicle__make', 'workshop')
 
-        new_today = Maintenance.objects.filter(
+        new_today = sc.maintenance().filter(
             vor_date=report_date, vehicle_id__in=op_vehicle_ids).count()
-        fixed_today = Maintenance.objects.filter(
+        fixed_today = sc.maintenance().filter(
             fix_date=report_date, vehicle_id__in=op_vehicle_ids).count()
 
         total_vor = active.count()
@@ -1510,12 +1519,13 @@ class MaintenanceMonthlyReportView(APIView):
     permission_classes = [IsAuthenticated, OperationsAccess]
 
     def get(self, request):
+        sc = Scope(request.user)
         from django.db.models.functions import TruncMonth
         months_param = request.query_params.get('months', '')
         month_list = [m.strip() for m in months_param.split(',') if m.strip()]
         type_labels = dict(Maintenance.TYPE_CHOICES)
 
-        qs = Maintenance.objects.select_related(
+        qs = sc.maintenance().select_related(
             'vehicle', 'vehicle__make', 'workshop').all()
 
         if month_list:
@@ -1562,7 +1572,7 @@ class MaintenanceMonthlyReportView(APIView):
 
         # All available months in the dataset (for the selector)
         all_months = list(
-            Maintenance.objects.annotate(month=TruncMonth('vor_date'))
+            sc.maintenance().annotate(month=TruncMonth('vor_date'))
             .values('month').distinct().order_by('month')
         )
         available_months = [

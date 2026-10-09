@@ -92,6 +92,13 @@ const Departments = () => {
         : <Tag>Documents only</Tag>,
     },
     { title: 'OPAL', dataIndex: 'opal_only', key: 'opal_only', width: 90, render: v => yes(v, 'OPAL only', 'gold') },
+    {
+      title: 'Maint. Plan',
+      dataIndex: 'preventive_maintenance',
+      key: 'preventive_maintenance',
+      width: 100,
+      render: v => yes(v, 'Plan on', 'purple'),
+    },
     { title: 'Default', dataIndex: 'is_default', key: 'is_default', width: 80, render: v => yes(v, 'Default', 'green') },
     { title: 'Drivers', dataIndex: 'driver_count', key: 'driver_count', width: 80 },
     { title: 'Vehicles', dataIndex: 'vehicle_count', key: 'vehicle_count', width: 80 },
@@ -172,6 +179,14 @@ const Departments = () => {
             label="OPAL only"
             valuePropName="checked"
             extra="Every driver and vehicle here is held to the OPAL document set."
+          >
+            <Switch />
+          </Form.Item>
+          <Form.Item
+            name="preventive_maintenance"
+            label="Preventive maintenance plan"
+            valuePropName="checked"
+            extra="On: this department's trucks appear in the maintenance plan (service schedule, km tracking)."
           >
             <Switch />
           </Form.Item>

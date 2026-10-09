@@ -19,6 +19,7 @@ import {
   FolderOpenOutlined,
   SafetyCertificateOutlined,
   AuditOutlined,
+  DashboardOutlined,
 } from "@ant-design/icons";
 import { useNavigate, useLocation, Outlet } from "react-router-dom";
 import { useAuth, useAccess } from "../context/AuthContext";
@@ -81,6 +82,12 @@ const operationsItems = [
   { key: "/operations/overrides", icon: <AuditOutlined />, label: "Overrides", badge: true },
 ];
 
+// configure: true → HOD / Operations only (not Management or Outsourced Maintenance)
+const planItems = [
+  { key: "/maintenance-plan", icon: <DashboardOutlined />, label: "Plan" },
+  { key: "/maintenance-plan/settings", icon: <SettingOutlined />, label: "Service Rules & Settings", configure: true },
+];
+
 // Active nav tab button style
 const navTabStyle = (active, primaryColor, textSecondary) => ({
   color: active ? primaryColor : textSecondary,
@@ -97,7 +104,7 @@ const AppLayout = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const { user, logout } = useAuth();
-  const { canEdit, canAccessOperations, isHod } = useAccess();
+  const { canEdit, canAccessOperations, canAccessPreventive, isHod, isWorkshop, workshop } = useAccess();
 
   // HOD: trip overrides waiting for a decision (refreshed on navigation)
   const [pendingOverrides, setPendingOverrides] = useState(0);
@@ -116,6 +123,7 @@ const AppLayout = () => {
   const isReports = location.pathname.startsWith("/reports");
   const isAdmin = location.pathname.startsWith("/admin");
   const isDocuments = location.pathname.startsWith("/documents");
+  const isPlan = location.pathname.startsWith("/maintenance-plan");
 
   const handleChangePassword = async (values) => {
     setPwLoading(true);
@@ -212,6 +220,7 @@ const AppLayout = () => {
 
           {/* Top nav tabs */}
           <Space size={0} style={{ flexShrink: 0 }}>
+            {!isWorkshop && (<>
             <Button
               type="text"
               onClick={() => navigate("/masters/vehicles")}
@@ -235,6 +244,7 @@ const AppLayout = () => {
             >
               DOCUMENTS
             </Button>
+            </>)}
             {canAccessOperations && (
               <>
                 <Button
@@ -263,6 +273,20 @@ const AppLayout = () => {
                   REPORTS
                 </Button>
               </>
+            )}
+            {canAccessPreventive && (
+              <Button
+                type="text"
+                icon={<ToolOutlined />}
+                onClick={() => navigate("/maintenance-plan")}
+                style={navTabStyle(
+                  isPlan,
+                  colors.primary,
+                  colors.textSecondary,
+                )}
+              >
+                MAINTENANCE PLAN
+              </Button>
             )}
             {user?.is_superuser && (
               <Button
@@ -335,6 +359,32 @@ const AppLayout = () => {
             </>
           )}
 
+          {/* Sub-nav — Maintenance plan */}
+          {isPlan && (
+            <>
+              <div
+                style={{ width: 1, height: 20, background: colors.border, flexShrink: 0 }}
+              />
+              <div style={{ display: "flex", gap: 2, overflowX: "auto", minWidth: 0 }}>
+                {planItems.filter((item) => !item.configure || (canEdit && !isWorkshop)).map((item) => (
+                  <Button
+                    key={item.key}
+                    type="text"
+                    icon={item.icon}
+                    onClick={() => navigate(item.key)}
+                    style={{
+                      color: location.pathname === item.key ? colors.primary : colors.textSecondary,
+                      fontSize: 12,
+                      height: 32,
+                    }}
+                  >
+                    {item.label}
+                  </Button>
+                ))}
+              </div>
+            </>
+          )}
+
           {/* Sub-nav — Operations */}
           {isOperations && (
             <>
@@ -389,6 +439,7 @@ const AppLayout = () => {
               {user?.full_name || user?.username}
             </Text>
             {!canEdit && <Tag style={{ marginInlineEnd: 0 }}>Read-only</Tag>}
+            {isWorkshop && workshop && <Tag color="purple" style={{ marginInlineEnd: 0 }}>{workshop.name}</Tag>}
             <DownOutlined
               style={{ color: colors.textSecondary, fontSize: 10 }}
             />

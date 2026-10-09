@@ -5,8 +5,10 @@ import {
   ToolOutlined,
   TeamOutlined,
   BarChartOutlined,
+  AimOutlined,
 } from "@ant-design/icons";
 import { useNavigate } from "react-router-dom";
+import { useAccess } from "../../context/AuthContext";
 import { colors } from "../../theme";
 
 const { Text, Title } = Typography;
@@ -48,7 +50,9 @@ const ReportLink = ({ icon, label, path }) => {
   );
 };
 
-const ReportsHome = () => (
+const ReportsHome = () => {
+  const { canViewKpis } = useAccess();
+  return (
   <div style={{ maxWidth: 800, margin: "60px auto 0" }}>
     <Title
       level={5}
@@ -178,11 +182,19 @@ const ReportsHome = () => (
               label="Drivers Attendance Report"
               path="/reports/monthly/attendance"
             />
+            {canViewKpis && (
+              <ReportLink
+                icon={<AimOutlined />}
+                label="KPIs"
+                path="/reports/monthly/kpis"
+              />
+            )}
           </Space>
         </Card>
       </Col>
     </Row>
   </div>
-);
+  );
+};
 
 export default ReportsHome;

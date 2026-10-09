@@ -10,7 +10,8 @@ SCHEDULE_EVERY = 60   # seconds between checks for due daily emails
 
 class Command(BaseCommand):
     help = ('Background worker: reads queued document uploads with the AI reader and, '
-            'with --loop, sends the daily emails at the times set in Admin.')
+            'with --loop, sends the daily emails at the times set in Admin and refreshes '
+            'truck km from the IVMS for the maintenance plan.')
 
     def add_arguments(self, parser):
         parser.add_argument('--loop', action='store_true',
@@ -47,8 +48,15 @@ class Command(BaseCommand):
 
     def run_schedule(self):
         from apps.core.scheduler import run_due_jobs
+        from apps.preventive.sync import run_due_sync
         try:
             for job, outcome in run_due_jobs().items():
                 self.stdout.write(f'Scheduled {job}: {outcome}')
         except Exception as exc:              # never let email problems stop document reading
             self.stderr.write(f'Scheduler error: {exc}'.splitlines()[0])
+        try:
+            outcome = run_due_sync()
+            if outcome:
+                self.stdout.write(f'IVMS km refresh: {outcome}')
+        except Exception as exc:
+            self.stderr.write(f'IVMS km refresh error: {exc}'.splitlines()[0])

@@ -3,6 +3,7 @@ import {
   createBrowserRouter,
   RouterProvider,
   Navigate,
+  useLocation,
 } from "react-router-dom";
 import { useAuth } from "./context/AuthContext";
 
@@ -33,6 +34,10 @@ import DocumentReview from "./pages/documents/Review";
 import DocumentRecords from "./pages/documents/Records";
 import DocumentCompliance from "./pages/documents/Compliance";
 
+// Preventive maintenance
+import MaintenancePlan from "./pages/preventive/Plan";
+import PlanSettings from "./pages/preventive/Settings";
+
 // Admin
 import Admin from "./pages/admin/Admin";
 
@@ -46,11 +51,18 @@ import MonthlyMaintenanceReport from "./pages/reports/MonthlyMaintenanceReport";
 import MonthlyUtilizationReport from "./pages/reports/MonthlyUtilizationReport";
 import MonthlyAttendanceReport from "./pages/reports/MonthlyAttendanceReport";
 import DailyAttendanceReport from "./pages/reports/DailyAttendanceReport";
+import KpiReport from "./pages/reports/KpiReport";
 
+// Outsourced Maintenance users only ever see the maintenance plan
 const PrivateRoute = ({ children }) => {
   const { user, loading } = useAuth();
+  const location = useLocation();
   if (loading) return null;
-  return user ? children : <Navigate to="/login" replace />;
+  if (!user) return <Navigate to="/login" replace />;
+  if (user.is_workshop && !location.pathname.startsWith("/maintenance-plan")) {
+    return <Navigate to="/maintenance-plan" replace />;
+  }
+  return children;
 };
 
 const AdminRoute = ({ children }) => {
@@ -66,9 +78,24 @@ const OperationsRoute = ({ children }) => {
   return user?.can_access_operations ? children : <Navigate to="/documents/compliance" replace />;
 };
 
+// Plan pages — departments that run the plan, or a workshop user
+const PreventiveRoute = ({ children, configure }) => {
+  const { user } = useAuth();
+  if (!user?.can_access_preventive) return <HomeRedirect />;
+  if (configure && (user.is_workshop || !user.can_edit)) return <Navigate to="/maintenance-plan" replace />;
+  return children;
+};
+
 const HomeRedirect = () => {
   const { user } = useAuth();
+  if (user?.is_workshop) return <Navigate to="/maintenance-plan" replace />;
   return <Navigate to={user?.can_access_operations ? "/operations/trips" : "/documents/compliance"} replace />;
+};
+
+// KPI report — HOD and the users HOD picked
+const KpiRoute = ({ children }) => {
+  const { user } = useAuth();
+  return user?.can_view_kpis ? children : <Navigate to="/reports" replace />;
 };
 
 const ops = (element) => <OperationsRoute>{element}</OperationsRoute>;
@@ -132,6 +159,17 @@ const router = createBrowserRouter([
       {
         path: "/reports/monthly/attendance",
         element: ops(<MonthlyAttendanceReport />),
+      },
+      {
+        path: "/reports/monthly/kpis",
+        element: ops(<KpiRoute><KpiReport /></KpiRoute>),
+      },
+
+      // Preventive maintenance
+      { path: "/maintenance-plan", element: <PreventiveRoute><MaintenancePlan /></PreventiveRoute> },
+      {
+        path: "/maintenance-plan/settings",
+        element: <PreventiveRoute configure><PlanSettings /></PreventiveRoute>,
       },
 
       // Admin

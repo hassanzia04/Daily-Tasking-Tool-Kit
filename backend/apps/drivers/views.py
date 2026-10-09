@@ -2,6 +2,7 @@ from rest_framework import viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from apps.core.permissions import OPERATIONS_PERMISSIONS
+from apps.core.scoping import Scope
 from apps.core.viewsets import DepartmentScopedMixin, resolve_department_name
 from .models import Nationality, Driver, DriverProjectAssignment, DriverLeave
 from .serializers import NationalitySerializer, DriverSerializer, DriverProjectAssignmentSerializer, DriverLeaveSerializer
@@ -91,7 +92,7 @@ class DriverLeaveViewSet(viewsets.ModelViewSet):
     permission_classes = OPERATIONS_PERMISSIONS
 
     def get_queryset(self):
-        queryset = super().get_queryset()
+        queryset = Scope(self.request.user).leaves(super().get_queryset())
         driver_id = self.request.query_params.get('driver')
         if driver_id:
             queryset = queryset.filter(driver_id=driver_id)
@@ -106,7 +107,7 @@ class DriverProjectAssignmentViewSet(viewsets.ModelViewSet):
 # filters active assignments by driver — used for trip assignment mismatch validation in the trip saving logic, can be useful for analytics report in future.
 
     def get_queryset(self):
-        queryset = super().get_queryset()
+        queryset = Scope(self.request.user).project_assignments(super().get_queryset())
         if self.request.query_params.get('active_only'):
             queryset = queryset.filter(end_date__isnull=True)
         driver_id = self.request.query_params.get('driver')

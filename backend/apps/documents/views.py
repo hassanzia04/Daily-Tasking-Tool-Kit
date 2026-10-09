@@ -17,7 +17,7 @@ from rest_framework.permissions import IsAuthenticated
 
 from apps.core.access import scoped_department_ids
 from apps.core.models import Department
-from apps.core.permissions import HODWriteAccess
+from apps.core.permissions import HODWriteAccess, NotWorkshop
 from apps.drivers.models import Driver
 from apps.fleet.models import Vehicle
 
@@ -166,7 +166,7 @@ class SourceFileViewSet(viewsets.ModelViewSet):
         source.save(update_fields=['status', 'suggestions', 'error'])
         return Response(self.get_serializer(source).data)
 
-    @action(detail=True, methods=['post'], permission_classes=[IsAuthenticated])
+    @action(detail=True, methods=['post'], permission_classes=[IsAuthenticated, NotWorkshop])
     def preview(self, request, pk=None):
         """The PDF a suggestion would produce — lets the user check crops before confirming."""
         source = self.get_object()
@@ -291,7 +291,7 @@ class DocumentViewSet(viewsets.ModelViewSet):
                             inline=request.query_params.get('inline') in ('true', '1'))
 
     # POST only to carry the id list — it is a download, so read-only roles may use it
-    @action(detail=False, methods=['post'], permission_classes=[IsAuthenticated])
+    @action(detail=False, methods=['post'], permission_classes=[IsAuthenticated, NotWorkshop])
     def bundle(self, request):
         """Selected documents as one PDF (bookmarked) or a ZIP of separate files."""
         ids = request.data.get('ids') or []
@@ -505,18 +505,22 @@ class ComplianceOverrideViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         from .models import ComplianceOverride
-        qs = ComplianceOverride.objects.select_related(
-            'driver', 'truck', 'trailer', 'project', 'requested_by', 'decided_by', 'trip')
+        from apps.core.scoping import Scope
+        qs = Scope(self.request.user).overrides(ComplianceOverride.objects.select_related(
+            'driver', 'truck', 'trailer', 'project', 'requested_by', 'decided_by', 'trip'))
         status_param = self.request.query_params.get('status')
         if status_param:
             qs = qs.filter(status=status_param)
         return qs
 
     def perform_create(self, serializer):
+        from apps.core.departments import ensure_operational
         from . import trip_check
         d = serializer.validated_data
         if d.get('trailer') and d['trailer'].type != 'trailer':
             raise ValidationError({'trailer': 'Choose a trailer.'})
+        for field in ('truck', 'trailer', 'driver'):
+            ensure_operational(d.get(field), d['date'], field, self.request.user)
         issues = trip_check.trip_issues(d['date'], d['driver'], d['truck'], d.get('trailer'), d.get('project'))
         if not issues:
             raise ValidationError({'error': 'Nothing to override — the documents for this trip are in order.'})

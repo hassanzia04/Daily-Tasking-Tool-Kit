@@ -1,5 +1,5 @@
 from rest_framework import serializers
-from apps.core.departments import ensure_operational
+from apps.core.departments import ensure_operational, serializer_user
 from apps.core.serializers import validate_department
 from .models import VehicleMake, VehicleConfig, VehicleSubType, Vehicle, TruckTrailerPairing
 
@@ -61,6 +61,6 @@ class TruckTrailerPairingSerializer(serializers.ModelSerializer):
     def validate(self, data):
         if self.instance is None or {'truck', 'trailer', 'paired_date'} & set(data):
             paired_date = data.get('paired_date') or self.instance.paired_date
-            ensure_operational(data.get('truck') or self.instance.truck, paired_date, 'truck')
-            ensure_operational(data.get('trailer') or self.instance.trailer, paired_date, 'trailer')
+            ensure_operational(data.get('truck') or self.instance.truck, paired_date, 'truck', serializer_user(self))
+            ensure_operational(data.get('trailer') or self.instance.trailer, paired_date, 'trailer', serializer_user(self))
         return data

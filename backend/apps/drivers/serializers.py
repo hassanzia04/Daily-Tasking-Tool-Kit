@@ -1,5 +1,5 @@
 from rest_framework import serializers
-from apps.core.departments import ensure_operational
+from apps.core.departments import ensure_operational, serializer_user
 from apps.core.serializers import validate_department
 from .models import Nationality, Driver, DriverProjectAssignment, DriverLeave
 
@@ -59,7 +59,7 @@ class DriverProjectAssignmentSerializer(serializers.ModelSerializer):
         if self.instance is None or 'driver' in data or 'assigned_date' in data:
             driver = data.get('driver') or self.instance.driver
             on_date = data.get('assigned_date') or self.instance.assigned_date
-            ensure_operational(driver, on_date, 'driver')
+            ensure_operational(driver, on_date, 'driver', serializer_user(self))
         return data
 
 
@@ -79,7 +79,7 @@ class DriverLeaveSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError('End date cannot be before start date.')
 
         if self.instance is None or 'driver' in data or 'start_date' in data:
-            ensure_operational(driver, start_date, 'driver')
+            ensure_operational(driver, start_date, 'driver', serializer_user(self))
 
         if driver and start_date and end_date:
             from django.db.models import Q
