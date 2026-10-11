@@ -121,15 +121,40 @@ def _operations_after(asset, on_date):
             return 'it has an active truck-trailer pairing — unpair it first'
         return None
 
-    if Trip.objects.filter(driver=asset).filter(trip_overlap).exists():
-        return 'the driver has trips on or after this date'
-    if DriverAttendance.objects.filter(driver=asset, date__gte=on_date).exists():
-        return 'the driver has attendance logged on or after this date'
-    if DriverLeave.objects.filter(driver=asset, end_date__gte=on_date).exists():
-        return 'the driver has leave on or after this date'
+    # Idle days (or no entry, which counts as idle) can move with the driver —
+    # anything else is work or absence that belongs to the old department.
+    trip = Trip.objects.filter(driver=asset).filter(trip_overlap).order_by('date').first()
+    if trip:
+        return f'the driver has a trip on {trip.date:%d/%m/%Y}'
+    attendance = (DriverAttendance.objects.filter(driver=asset, date__gte=on_date)
+                  .exclude(status='idle').order_by('date').first())
+    if attendance:
+        return (f'the driver is marked {attendance.get_status_display()} '
+                f'on {attendance.date:%d/%m/%Y} — only idle days can move')
+    leave = DriverLeave.objects.filter(driver=asset, end_date__gte=on_date).order_by('start_date').first()
+    if leave:
+        return f'the driver has leave from {leave.start_date:%d/%m/%Y} to {leave.end_date:%d/%m/%Y}'
     if DriverProjectAssignment.objects.filter(driver=asset, end_date__isnull=True).exists():
         return 'the driver has an active project assignment — close it first'
     return None
+
+
+def _clear_idle_attendance(asset, on_date, remarks):
+    """A driver moving to a documents-only department may only have idle days
+    from the transfer date on (checked above). Those rows would sit in a
+    department no report reads, so remove them and note it on the transfer."""
+    from apps.drivers.models import Driver
+    from apps.operations.models import DriverAttendance
+    if not isinstance(asset, Driver):
+        return remarks
+    rows = DriverAttendance.objects.filter(driver=asset, date__gte=on_date, status='idle')
+    dates = sorted(rows.values_list('date', flat=True))
+    if not dates:
+        return remarks
+    rows.delete()
+    span = f'{dates[0]:%d/%m/%Y}' + (f' to {dates[-1]:%d/%m/%Y}' if len(dates) > 1 else '')
+    note = f'Removed {len(dates)} idle attendance entr{"y" if len(dates) == 1 else "ies"} ({span}).'
+    return f'{remarks} {note}'.strip()
 
 
 @transaction.atomic
@@ -158,6 +183,7 @@ def transfer_department(asset, department, on_date, user=None, remarks=''):
             raise serializers.ValidationError({
                 'date': f'{label} cannot move to {department.name} from {on_date}: {reason}.'
             })
+        remarks = _clear_idle_attendance(asset, on_date, remarks)
 
     if current:
         current.end_date = on_date - timedelta(days=1)

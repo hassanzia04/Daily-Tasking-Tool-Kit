@@ -7,9 +7,9 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from apps.core.models import Department, UserProfile
-from apps.drivers.models import Driver, DriverDepartmentAssignment, Nationality
+from apps.drivers.models import Driver, DriverDepartmentAssignment, DriverLeave, Nationality
 from apps.fleet.models import Vehicle, VehicleConfig, VehicleDepartmentAssignment, VehicleMake
-from apps.operations.models import Trip
+from apps.operations.models import DriverAttendance, Trip
 from apps.projects.models import Customer, Project, Route
 
 
@@ -106,6 +106,95 @@ class TransferTests(DepartmentFixtures):
             format='json')
         self.assertEqual(res.status_code, 400)
         self.assertIn('trips', str(res.data['date']))
+
+    def _attendance(self, driver, days_ago, status):
+        return DriverAttendance.objects.create(
+            driver=driver, date=self.today - timedelta(days=days_ago),
+            status=status, logged_by=self.ops)
+
+    def _move_driver(self, driver, days_ago):
+        return self.client_for(self.ops).post(
+            f'/api/drivers/drivers/{driver.id}/transfer/',
+            {'department': self.project_dept.id, 'date': self.today - timedelta(days=days_ago)},
+            format='json')
+
+    def test_driver_idle_since_the_date_can_move(self):
+        driver = self.driver('62499501', 'Abid Hussain')
+        self._attendance(driver, 5, 'sick_leave')      # before the move — irrelevant
+        for days_ago in (3, 2, 0):                     # day 1 has no entry = idle
+            self._attendance(driver, days_ago, 'idle')
+        res = self._move_driver(driver, 3)
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data['department_name'], 'OPAL Project')
+        # Idle rows from the move on are removed; the earlier sick day stays
+        self.assertEqual(list(DriverAttendance.objects.filter(driver=driver).values_list('status', flat=True)),
+                         ['sick_leave'])
+
+    def test_driver_with_other_attendance_since_the_date_cannot_move(self):
+        driver = self.driver('62499501', 'Abid Hussain')
+        self._attendance(driver, 3, 'idle')
+        self._attendance(driver, 2, 'absent')
+        res = self._move_driver(driver, 3)
+        self.assertEqual(res.status_code, 400)
+        self.assertIn('Absent', str(res.data['date']))
+        driver.refresh_from_db()
+        self.assertEqual(driver.department, self.gt)
+
+    def test_driver_with_trip_or_leave_since_the_date_cannot_move(self):
+        driver = self.driver('62499501', 'Abid Hussain')
+        Trip.objects.create(
+            date=self.today - timedelta(days=2), offloading_date=self.today - timedelta(days=1),
+            truck=self.truck('154 HK'), driver=driver, project=self.project, route=self.route,
+            revenue=0, status='delivery', logged_by=self.ops)
+        self.assertIn('trip', str(self._move_driver(driver, 3).data['date']))
+        self.assertEqual(self._move_driver(driver, 0).status_code, 200)
+
+        other = self.driver('62499502', 'Salim Khan')
+        DriverLeave.objects.create(
+            driver=other, start_date=self.today - timedelta(days=2),
+            end_date=self.today + timedelta(days=10))
+        self.assertIn('leave', str(self._move_driver(other, 3).data['date']))
+
+    def test_backdated_driver_move_is_reflected_in_every_report(self):
+        from apps.operations.management.commands.send_daily_report import build_report_data
+        moved_on = (self.today.replace(day=1) - timedelta(days=1)).replace(day=15)
+        before = moved_on - timedelta(days=1)
+        month = f'{moved_on:%Y-%m}'
+        self.driver('1', 'Stays In GT')
+        mover = self.driver('2', 'Moves Out')
+        for day in (before, moved_on, moved_on + timedelta(days=1)):
+            DriverAttendance.objects.create(driver=mover, date=day, status='idle', logged_by=self.ops)
+
+        res = self._move_driver(mover, (self.today - moved_on).days)
+        self.assertEqual(res.status_code, 200, res.data)
+        # Idle days from the move on are removed (and noted); the day before stays
+        self.assertEqual(list(DriverAttendance.objects.filter(driver=mover).values_list('date', flat=True)),
+                         [before])
+        note = DriverDepartmentAssignment.objects.get(driver=mover, end_date__isnull=True).remarks
+        self.assertIn('Removed 2 idle attendance entries', note)
+
+        client = self.client_for(self.ops)
+        daily = lambda d: client.get(f'/api/operations/reports/daily/?date={d}').data['drivers']
+        self.assertEqual(daily(before)['total_active'], 2)
+        self.assertEqual(daily(moved_on)['total_active'], 1)
+
+        att = lambda d: [r['name'] for r in client.get(
+            f'/api/operations/reports/attendance/daily/?date={d}').data['drivers']]
+        self.assertIn('Moves Out', att(before))
+        self.assertEqual(att(moved_on), ['Stays In GT'])
+
+        email = lambda d: build_report_data(d)['total_drivers']
+        self.assertEqual((email(before), email(moved_on)), (2, 1))
+
+        # Monthly views: present up to the 14th, blank from the 15th
+        for url in ('attendance/monthly', 'utilization'):
+            rows = client.get(f'/api/operations/reports/{url}/?month={month}').data['drivers']
+            row = next(r for r in rows if r['name'] == 'Moves Out')
+            self.assertNotEqual(row['days']['14'], '', url)
+            self.assertEqual(row['days']['15'], '', url)
+            self.assertEqual(row['days']['16'], '', url)
+        monthly = client.get(f'/api/operations/reports/monthly/?month={month}').data['summary']
+        self.assertEqual(monthly['total_drivers'], 1)   # as of month end
 
     def test_department_cannot_be_edited_directly(self):
         driver = self.driver('62499501', 'Abid Hussain')

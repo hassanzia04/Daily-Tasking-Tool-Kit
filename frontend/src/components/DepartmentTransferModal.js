@@ -90,7 +90,9 @@ const DepartmentTransferModal = ({ kind, asset, departments, canEdit, onClose, o
             name="date"
             label="Effective from"
             rules={[{ required: true, message: 'Required' }]}
-            extra="Reports count it in the new department from this date onwards."
+            extra={asset?.reg_no
+              ? 'Reports count it in the new department from this date onwards.'
+              : 'Reports count the driver in the new department from this date onwards. To move to a documents-only department, the driver must be idle from this date until today: no trips, leave or other attendance.'}
           >
             <DatePicker style={{ width: '100%' }} format="DD/MM/YYYY"
               disabledDate={d => d && d.isAfter(dayjs(), 'day')} />
