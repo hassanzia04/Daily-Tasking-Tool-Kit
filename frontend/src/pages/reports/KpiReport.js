@@ -1,21 +1,23 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   Row, Card, Table, Tag, Typography, Space, Button, Spin, DatePicker,
-  InputNumber, Modal, Switch, Tooltip, message, Alert,
+  InputNumber, Modal, Switch, Tooltip, message, Alert, Tabs,
 } from 'antd';
 import {
   ArrowLeftOutlined, ReloadOutlined, DownloadOutlined, AimOutlined,
-  LockOutlined, TeamOutlined, SaveOutlined,
+  LockOutlined, TeamOutlined, SaveOutlined, CalendarOutlined, FundOutlined, LineChartOutlined,
 } from '@ant-design/icons';
 import * as XLSX from 'xlsx';
 import dayjs from 'dayjs';
 import { useNavigate } from 'react-router-dom';
 import {
-  getKpiReport, saveKpiActuals, getKpiTargets, saveKpiTargets, getKpiAccess, setKpiAccess,
+  getKpiReport, saveKpiActuals, getKpiTargets, saveKpiTargets, getKpiAccess, setKpiAccess, getKpiYear,
 } from '../../api/kpis';
 import { useAccess } from '../../context/AuthContext';
 import useUnsavedWarning from '../../hooks/useUnsavedWarning';
 import { colors } from '../../theme';
+import KpiCharts from './KpiCharts';
+import YearToDate, { YearControls } from './KpiYear';
 
 const { Text, Title } = Typography;
 
@@ -313,6 +315,13 @@ const KpiReport = () => {
   const [saving, setSaving] = useState(false);
   const [targetsOpen, setTargetsOpen] = useState(false);
   const [accessOpen, setAccessOpen] = useState(false);
+  const [tab, setTab] = useState('month');
+  // Year to Date and Charts share one year view; null through = last finished month
+  const [year, setYear] = useState(dayjs().year());
+  const [through, setThrough] = useState(null);
+  const [yearData, setYearData] = useState(null);
+  const [yearLoading, setYearLoading] = useState(false);
+  const [yearStale, setYearStale] = useState(true);
 
   useUnsavedWarning(dirty, 'Your actual figures have not been saved.');
 
@@ -336,6 +345,25 @@ const KpiReport = () => {
 
   useEffect(() => { load(month); }, [month, load]);
 
+  const loadYear = useCallback(async (y, t) => {
+    setYearLoading(true);
+    try {
+      setYearData((await getKpiYear(y, t)).data);
+      setYearStale(false);
+    } catch (err) {
+      message.error(err.response?.data?.error || 'Could not load the year figures.');
+    } finally {
+      setYearLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (tab !== 'month' && yearStale) loadYear(year, through);
+  }, [tab, year, through, yearStale, loadYear]);
+
+  const changeYear = (y) => { setYear(y); setThrough(null); setYearStale(true); };
+  const changeThrough = (t) => { setThrough(t); setYearStale(true); };
+
   const changeMonth = (next) => {
     if (!dirty) return setMonth(next);
     Modal.confirm({
@@ -352,6 +380,7 @@ const KpiReport = () => {
     setSaving(true);
     try {
       apply((await saveKpiActuals({ month: month.format('YYYY-MM'), ...actuals })).data);
+      setYearStale(true);
       message.success('Actual figures saved.');
     } catch (err) {
       message.error(err.response?.data?.error || 'Could not save actual figures.');
@@ -448,36 +477,25 @@ const KpiReport = () => {
     },
   ];
 
-  return (
-    <div style={{ maxWidth: 1200, margin: '0 auto' }}>
-      {/* Header */}
-      <Row justify="space-between" align="middle" style={{ marginBottom: 20 }} gutter={[8, 8]}>
-        <Space>
-          <Button type="text" icon={<ArrowLeftOutlined />} onClick={() => navigate('/reports')}
-            style={{ color: colors.textSecondary, padding: 0 }} />
-          <Title level={5} style={{ color: colors.textPrimary, margin: 0 }}>KPI Report</Title>
-          <Tag icon={<LockOutlined />} color="gold">Confidential</Tag>
-        </Space>
-        <Space wrap>
-          <Button onClick={() => changeMonth(month.subtract(1, 'month'))}
-            style={{ borderColor: colors.border, color: colors.textSecondary }}>← Prev</Button>
-          <DatePicker
-            picker="month"
-            value={month}
-            onChange={(m) => m && changeMonth(m)}
-            format="MMM YYYY"
-            allowClear={false}
-            disabledDate={(d) => d && d.isAfter(dayjs(), 'month')}
-          />
-          <Button
-            onClick={() => { const n = month.add(1, 'month'); if (!n.isAfter(dayjs(), 'month')) changeMonth(n); }}
-            style={{ borderColor: colors.border, color: colors.textSecondary }}>Next →</Button>
-          <Button icon={<ReloadOutlined />} onClick={() => changeMonth(month.clone())} loading={loading} />
-          {data && <Button icon={<DownloadOutlined />} onClick={exportExcel}>Export Excel</Button>}
-          {canManageKpis && <Button icon={<AimOutlined />} onClick={() => setTargetsOpen(true)}>Targets</Button>}
-          {canManageKpis && <Button icon={<TeamOutlined />} onClick={() => setAccessOpen(true)}>Access</Button>}
-        </Space>
-      </Row>
+  const monthTab = (
+    <>
+      <Space wrap style={{ marginBottom: 16 }}>
+        <Button onClick={() => changeMonth(month.subtract(1, 'month'))}
+          style={{ borderColor: colors.border, color: colors.textSecondary }}>← Prev</Button>
+        <DatePicker
+          picker="month"
+          value={month}
+          onChange={(m) => m && changeMonth(m)}
+          format="MMM YYYY"
+          allowClear={false}
+          disabledDate={(d) => d && d.isAfter(dayjs(), 'month')}
+        />
+        <Button
+          onClick={() => { const n = month.add(1, 'month'); if (!n.isAfter(dayjs(), 'month')) changeMonth(n); }}
+          style={{ borderColor: colors.border, color: colors.textSecondary }}>Next →</Button>
+        <Button icon={<ReloadOutlined />} onClick={() => changeMonth(month.clone())} loading={loading} />
+        {data && <Button icon={<DownloadOutlined />} onClick={exportExcel}>Export Excel</Button>}
+      </Space>
 
       <Spin spinning={loading}>
         {data && (
@@ -528,15 +546,65 @@ const KpiReport = () => {
           </Space>
         )}
       </Spin>
+    </>
+  );
+
+  // A refetch keeps the previous render, faded, instead of flashing a spinner
+  const yearTab = (content) => (
+    <>
+      <YearControls
+        year={year}
+        data={yearData}
+        loading={yearLoading}
+        onYear={changeYear}
+        onThrough={changeThrough}
+        onReload={() => setYearStale(true)}
+      />
+      {yearData
+        ? <div style={{ opacity: yearLoading ? 0.5 : 1, transition: 'opacity 0.15s' }}>{content(yearData)}</div>
+        : <Spin spinning={yearLoading}><div style={{ minHeight: 200 }} /></Spin>}
+    </>
+  );
+
+  return (
+    <div style={{ maxWidth: 1200, margin: '0 auto' }}>
+      {/* Header */}
+      <Row justify="space-between" align="middle" style={{ marginBottom: 12 }} gutter={[8, 8]}>
+        <Space>
+          <Button type="text" icon={<ArrowLeftOutlined />} onClick={() => navigate('/reports')}
+            style={{ color: colors.textSecondary, padding: 0 }} />
+          <Title level={5} style={{ color: colors.textPrimary, margin: 0 }}>KPI Report</Title>
+          <Tag icon={<LockOutlined />} color="gold">Confidential</Tag>
+        </Space>
+        {canManageKpis && (
+          <Space wrap>
+            <Button icon={<AimOutlined />} onClick={() => setTargetsOpen(true)}>Targets</Button>
+            <Button icon={<TeamOutlined />} onClick={() => setAccessOpen(true)}>Access</Button>
+          </Space>
+        )}
+      </Row>
+
+      <Tabs
+        activeKey={tab}
+        onChange={setTab}
+        items={[
+          { key: 'month', label: <span><CalendarOutlined /> Month</span>, children: monthTab },
+          { key: 'ytd', label: <span><FundOutlined /> Year to Date</span>, children: yearTab((d) => <YearToDate data={d} />) },
+          { key: 'charts', label: <span><LineChartOutlined /> Charts</span>, children: yearTab((d) => <KpiCharts data={d} />) },
+        ]}
+      />
 
       {canManageKpis && (
         <>
           <TargetsModal
             open={targetsOpen}
-            initialYear={month.year()}
+            initialYear={tab === 'month' ? month.year() : year}
             onClose={() => setTargetsOpen(false)}
             // New targets only — unsaved actuals stay in their inputs
-            onSaved={() => getKpiReport(month.format('YYYY-MM')).then((res) => setData(res.data)).catch(() => {})}
+            onSaved={() => {
+              setYearStale(true);
+              getKpiReport(month.format('YYYY-MM')).then((res) => setData(res.data)).catch(() => {});
+            }}
           />
           <AccessModal open={accessOpen} onClose={() => setAccessOpen(false)} />
         </>

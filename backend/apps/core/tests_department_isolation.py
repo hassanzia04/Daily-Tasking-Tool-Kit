@@ -330,6 +330,7 @@ def _ENDPOINTS(t):
         # KPI report — company-wide revenue, refused even when HOD ticked the user
         '/api/kpis/report/': ALL_DEPARTMENTS, '/api/kpis/actuals/': ALL_DEPARTMENTS,
         '/api/kpis/targets/': ALL_DEPARTMENTS, '/api/kpis/access/': ALL_DEPARTMENTS,
+        '/api/kpis/year/': ALL_DEPARTMENTS,
     }
 
 

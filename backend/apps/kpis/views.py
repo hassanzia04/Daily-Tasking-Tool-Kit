@@ -7,7 +7,7 @@ from decimal import Decimal, InvalidOperation
 
 from django.contrib.auth.models import User
 from django.db.models import Sum
-from django.db.models.functions import Coalesce
+from django.db.models.functions import Coalesce, ExtractMonth
 from django.utils import timezone
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -145,6 +145,94 @@ class KpiActualsView(APIView):
         row.actuals_updated_at = timezone.now()
         row.save()
         return Response(_report(request.user, year, month))
+
+
+def _year_estimates(user, year):
+    """Tracker revenue for every month of the year: {key: {month: Decimal}}."""
+    sc = Scope(user)
+
+    def by_month(queryset):
+        rows = (queryset.filter(offloading_date__year=year, status='delivery')
+                .order_by()                      # model ordering would split the GROUP BY
+                .annotate(m=ExtractMonth('offloading_date'))
+                .values('m').annotate(r=Sum(EFFECTIVE_REVENUE)))
+        return {r['m']: r['r'] or Decimal('0') for r in rows}
+
+    own, outsourced = by_month(sc.trips()), by_month(sc.subcon_trips())
+    return {
+        'own_revenue': own,
+        'outsourced_revenue': outsourced,
+        'total_revenue': {m: own.get(m, 0) + outsourced.get(m, 0) for m in set(own) | set(outsourced)},
+    }
+
+
+def _sum(values):
+    values = [v for v in values if v is not None]
+    return sum(values, Decimal('0')) if values else None
+
+
+class KpiYearView(APIView):
+    """The whole year month by month, and the figures accumulated from January
+    up to the `through` month (default: the last finished month)."""
+    permission_classes = [IsAuthenticated, KpiAccess]
+
+    def get(self, request):
+        today = date.today()
+        year = _parse_year(request.query_params.get('year', today.year))
+        if not year:
+            return Response({'error': 'Invalid year.'}, status=400)
+        if year < today.year:
+            last_month, default_through = 12, 12
+        elif year == today.year:
+            last_month, default_through = today.month, max(1, today.month - 1)
+        else:
+            last_month, default_through = 0, 12          # targets only
+        try:
+            through = int(request.query_params.get('through', default_through))
+        except (ValueError, TypeError):
+            through = 0
+        if not 1 <= through <= 12:
+            return Response({'error': 'through must be a month number 1-12.'}, status=400)
+
+        rows = {r.month: r for r in KpiMonth.objects.filter(year=year)}
+        estimates = _year_estimates(request.user, year)
+        kpis = []
+        for key, label, kind, has_estimate in KPIS:
+            months = []
+            for m in range(1, 13):
+                row = rows.get(m)
+                started = m <= last_month
+                months.append({
+                    'month': m,
+                    'target': getattr(row, f'{key}_target', None),
+                    'estimated': estimates[key].get(m, Decimal('0')) if has_estimate and started else None,
+                    'actual': getattr(row, f'{key}_actual', None),
+                })
+            ytd = [mo for mo in months if mo['month'] <= through]
+            kpis.append({
+                'key': key,
+                'label': label,
+                'kind': kind,
+                'has_estimate': has_estimate,
+                'months': [{k: (_num(v) if k != 'month' else v) for k, v in mo.items()} for mo in months],
+                'ytd': {
+                    'target': _num(_sum(mo['target'] for mo in ytd)),
+                    'estimated': _num(_sum(mo['estimated'] for mo in ytd)) if has_estimate else None,
+                    'actual': _num(_sum(mo['actual'] for mo in ytd)),
+                    'months_without_target': [mo['month'] for mo in ytd if mo['target'] is None],
+                    # Started months with no actual figure yet — the YTD actual leaves them out
+                    'months_without_actual': [mo['month'] for mo in ytd
+                                              if mo['actual'] is None and mo['month'] <= last_month],
+                },
+                'annual_target': _num(_sum(mo['target'] for mo in months)),
+            })
+        return Response({
+            'year': year,
+            'through': through,
+            'default_through': default_through,
+            'current_month': today.month if year == today.year else None,
+            'kpis': kpis,
+        })
 
 
 class KpiTargetsView(APIView):

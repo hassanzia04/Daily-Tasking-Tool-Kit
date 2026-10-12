@@ -6,3 +6,5 @@ export const getKpiTargets = (year) => api.get('/kpis/targets/', { params: { yea
 export const saveKpiTargets = (data) => api.put('/kpis/targets/', data);
 export const getKpiAccess = () => api.get('/kpis/access/');
 export const setKpiAccess = (user, kpiAccess) => api.patch('/kpis/access/', { user, kpi_access: kpiAccess });
+export const getKpiYear = (year, through) =>
+  api.get('/kpis/year/', { params: { year, ...(through ? { through } : {}) } });

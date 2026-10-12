@@ -233,3 +233,65 @@ class KpiReportTests(KpiFixtures):
             self.assertEqual(client.put(path, body, format='json').status_code, 400, body)
         self.assertFalse(KpiMonth.objects.exists())
         self.assertEqual(client.get('/api/kpis/report/', {'month': '2026-13'}).status_code, 400)
+
+
+class KpiYearTests(KpiFixtures):
+
+    def year(self, user=None, **params):
+        res = self.client_for(user or self.picked).get('/api/kpis/year/', {'year': TODAY.year, **params})
+        self.assertEqual(res.status_code, 200, res.data)
+        return res.data
+
+    def test_months_carry_the_tracker_estimate(self):
+        data = self.year(through=TODAY.month)
+        own = self.kpi(data, 'own_revenue')['months']
+        self.assertEqual(own[TODAY.month - 1]['estimated'], 200.0)
+        if TODAY.month > 1:
+            self.assertEqual(own[TODAY.month - 2]['estimated'], 100.0)   # last month's delivery
+        if TODAY.month < 12:
+            self.assertIsNone(own[TODAY.month]['estimated'])           # month not started
+        self.assertIsNone(self.kpi(data, 'yard_revenue')['months'][0]['estimated'])
+        total = self.kpi(data, 'total_revenue')['ytd']['estimated']
+        self.assertEqual(total, 400.0 + (100.0 if TODAY.month > 1 else 0))
+
+    def test_year_to_date_adds_up_targets_and_actuals(self):
+        for m in range(1, 13):
+            KpiMonth.objects.create(year=TODAY.year, month=m, own_revenue_target=Decimal('1000'),
+                                    maintenance_cost_target=Decimal('50.5'))
+        KpiMonth.objects.filter(year=TODAY.year, month=1).update(own_revenue_actual=Decimal('900.250'))
+        data = self.year(through=TODAY.month)
+        own = self.kpi(data, 'own_revenue')
+        self.assertEqual(own['ytd']['target'], 1000.0 * TODAY.month)
+        self.assertEqual(own['annual_target'], 12000.0)
+        self.assertEqual(own['ytd']['actual'], 900.25)
+        self.assertEqual(own['ytd']['months_without_actual'], list(range(2, TODAY.month + 1)))
+        self.assertEqual(own['ytd']['months_without_target'], [])
+        cost = self.kpi(data, 'maintenance_cost')
+        self.assertEqual(cost['annual_target'], 606.0)
+        self.assertIsNone(cost['ytd']['actual'])
+        # Nothing set at all → blank, not zero
+        self.assertIsNone(self.kpi(data, 'yard_revenue')['ytd']['target'])
+        self.assertIsNone(self.kpi(data, 'yard_revenue')['annual_target'])
+
+    def test_through_limits_the_accumulated_months(self):
+        for m in range(1, 13):
+            KpiMonth.objects.create(year=TODAY.year, month=m, own_revenue_target=Decimal('10'))
+        self.assertEqual(self.kpi(self.year(through=3), 'own_revenue')['ytd']['target'], 30.0)
+        data = self.year()
+        self.assertEqual(data['through'], max(1, TODAY.month - 1))      # last finished month
+        self.assertEqual(self.year(year=TODAY.year - 1)['through'], 12)
+
+    def test_future_year_has_targets_only(self):
+        KpiMonth.objects.create(year=TODAY.year + 1, month=1, own_revenue_target=Decimal('5'))
+        data = self.year(year=TODAY.year + 1)
+        own = self.kpi(data, 'own_revenue')
+        self.assertTrue(all(m['estimated'] is None for m in own['months']))
+        self.assertEqual(own['ytd']['months_without_actual'], [])
+        self.assertEqual(own['annual_target'], 5.0)
+
+    def test_refused_and_bad_input(self):
+        for user in (self.ops, self.restricted, self.garage):
+            self.assertEqual(self.client_for(user).get('/api/kpis/year/').status_code, 403, user.username)
+        client = self.client_for(self.hod)
+        self.assertEqual(client.get('/api/kpis/year/', {'through': 13}).status_code, 400)
+        self.assertEqual(client.get('/api/kpis/year/', {'year': 'x'}).status_code, 400)
