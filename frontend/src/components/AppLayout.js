@@ -506,7 +506,7 @@ const AppLayout = () => {
               userSelect: "none",
             }}
           >
-            Daily Tasking Tool - V1.0-2026
+            Daily Tasking Tool - V2.0-2026
           </Text>
         </Tooltip>
       </Footer>
