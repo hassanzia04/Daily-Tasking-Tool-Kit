@@ -28,7 +28,7 @@ from .serializers import (
     ComplianceOverrideSerializer, ConfirmInput, DocumentInput, DocumentSerializer,
     DocumentTypeSerializer, PartInput, SourceFileSerializer,
 )
-from .services import finish_if_done, page_image_name, save_document
+from .services import finish_if_done, open_without_reading, page_image_name, save_document
 
 
 def pdf_response(data, filename, inline=False):
@@ -104,6 +104,8 @@ class SourceFileViewSet(viewsets.ModelViewSet):
         ids = scoped_department_ids(request.user)
         department = Department.objects.get(id=next(iter(ids))) if ids and len(ids) == 1 else None
 
+        # "Skip the AI reader": straight to review, filed by hand
+        skip_reader = str(request.data.get('read', 'true')).lower() in ('false', '0', 'no')
         created, errors = [], []
         for upload in files:
             if upload.size > limit:
@@ -117,8 +119,12 @@ class SourceFileViewSet(viewsets.ModelViewSet):
             name = upload.name if upload.name.lower().endswith('.pdf') else f'{upload.name}.pdf'
             source = SourceFile(original_name=upload.name, uploaded_by=request.user,
                                 department=department, page_count=pdfs.page_count(data))
+            if skip_reader:
+                source.status = 'processing'   # keeps the worker off it while pages render
             source.file.save(pdfs.safe_filename(name), ContentFile(data), save=False)
             source.save()
+            if skip_reader:
+                source, _ = open_without_reading(source)
             created.append(source)
         return Response({'created': SourceFileSerializer(created, many=True).data, 'errors': errors},
                         status=status.HTTP_201_CREATED if created else status.HTTP_400_BAD_REQUEST)
@@ -164,6 +170,14 @@ class SourceFileViewSet(viewsets.ModelViewSet):
             raise ValidationError({'error': 'Documents were already confirmed from this upload.'})
         source.status, source.suggestions, source.error = 'queued', [], ''
         source.save(update_fields=['status', 'suggestions', 'error'])
+        return Response(self.get_serializer(source).data)
+
+    @action(detail=True, methods=['post'])
+    def manual(self, request, pk=None):
+        """Review by hand: don't wait for the reader (API or worker down)."""
+        source, opened = open_without_reading(self.get_object())
+        if not opened and source.status == 'failed':
+            raise ValidationError({'error': source.error or 'This file could not be opened.'})
         return Response(self.get_serializer(source).data)
 
     @action(detail=True, methods=['post'], permission_classes=[IsAuthenticated, NotWorkshop])

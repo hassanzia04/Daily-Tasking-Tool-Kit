@@ -6,9 +6,11 @@ export const updateDocumentType = (id, data) => api.patch(`/documents/types/${id
 export const deleteDocumentType = (id) => api.delete(`/documents/types/${id}/`);
 
 // Inbox
-export const uploadSources = (files, onUploadProgress) => {
+// read=false skips the AI reader: the upload goes straight to review, filed by hand
+export const uploadSources = (files, onUploadProgress, read = true) => {
   const form = new FormData();
   files.forEach((f) => form.append('files', f));
+  if (!read) form.append('read', 'false');
   return api.post('/documents/sources/', form, {
     headers: { 'Content-Type': 'multipart/form-data' },
     onUploadProgress,
@@ -18,6 +20,8 @@ export const getSource = (id) => api.get(`/documents/sources/${id}/`);
 export const saveSuggestions = (id, suggestions) => api.patch(`/documents/sources/${id}/`, { suggestions });
 export const deleteSource = (id) => api.delete(`/documents/sources/${id}/`);
 export const reprocessSource = (id) => api.post(`/documents/sources/${id}/reprocess/`);
+// Don't wait for the reader — open for review and file by hand
+export const reviewByHand = (id) => api.post(`/documents/sources/${id}/manual/`);
 export const confirmSuggestion = (id, data) => api.post(`/documents/sources/${id}/confirm/`, data);
 export const skipSuggestions = (id, suggestionIds) =>
   api.post(`/documents/sources/${id}/skip/`, { suggestion_ids: suggestionIds });

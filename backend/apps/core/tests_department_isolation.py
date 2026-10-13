@@ -295,6 +295,7 @@ def _ENDPOINTS(t):
         '/api/documents/sources/': scoped({}, {'status': 'open'}),
         '/api/documents/sources/1/': bravo_record('source'),
         '/api/documents/sources/1/confirm/': bravo_record('source'),
+        '/api/documents/sources/1/manual/': bravo_record('source'),
         '/api/documents/sources/1/original/': bravo_record('source'),
         '/api/documents/sources/1/pages/1/': bravo_record('source'),
         '/api/documents/sources/1/preview/': bravo_record('source'),

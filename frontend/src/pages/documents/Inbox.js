@@ -1,9 +1,9 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Table, Button, Upload, Space, Tag, Popconfirm, Segmented, Alert, Progress, message } from 'antd';
-import { InboxOutlined, DeleteOutlined, FileSearchOutlined, ReloadOutlined } from '@ant-design/icons';
+import { Table, Button, Upload, Space, Tag, Popconfirm, Segmented, Alert, Progress, Checkbox, message } from 'antd';
+import { InboxOutlined, DeleteOutlined, FileSearchOutlined, ReloadOutlined, EditOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
-import { uploadSources, deleteSource } from '../../api/documents';
+import { uploadSources, deleteSource, reviewByHand } from '../../api/documents';
 import { fetchAllPages } from '../../api/pagination';
 import { errorText } from '../../api/core';
 import { useAccess } from '../../context/AuthContext';
@@ -17,6 +17,10 @@ const STATUS = {
   failed: { color: 'red', label: 'Failed' },
 };
 
+const WAITING = ['queued', 'processing'];
+// Still waiting this long → the reader (API or worker) is probably down
+const STUCK_MINUTES = 3;
+
 const Inbox = () => {
   const navigate = useNavigate();
   const { canEdit } = useAccess();
@@ -26,6 +30,7 @@ const Inbox = () => {
   const [pending, setPending] = useState([]);
   const [uploading, setUploading] = useState(false);
   const [progress, setProgress] = useState(0);
+  const [skipReader, setSkipReader] = useState(false);
 
   const load = useCallback(async (quiet = false) => {
     if (!quiet) setLoading(true);
@@ -41,7 +46,9 @@ const Inbox = () => {
   useEffect(() => { load(); }, [load]);
 
   // Keep refreshing while the worker is reading uploads
-  const busy = sources.some((s) => ['queued', 'processing'].includes(s.status));
+  const busy = sources.some((s) => WAITING.includes(s.status));
+  const stuck = sources.some((s) => WAITING.includes(s.status)
+    && dayjs().diff(dayjs(s.processing_started_at || s.created_at), 'minute') >= STUCK_MINUTES);
   useEffect(() => {
     if (!busy) return undefined;
     const timer = setInterval(() => load(true), 4000);
@@ -52,8 +59,8 @@ const Inbox = () => {
     setUploading(true);
     setProgress(0);
     try {
-      const res = await uploadSources(pending, (e) => setProgress(Math.round((e.loaded / (e.total || 1)) * 100)));
-      message.success(`${res.data.created.length} file(s) added — reading now`);
+      const res = await uploadSources(pending, (e) => setProgress(Math.round((e.loaded / (e.total || 1)) * 100)), !skipReader);
+      message.success(`${res.data.created.length} file(s) added — ${skipReader ? 'ready to file by hand' : 'reading now'}`);
       res.data.errors.forEach((e) => message.warning(e, 6));
       setPending([]);
       load();
@@ -63,6 +70,17 @@ const Inbox = () => {
       else message.error(errorText(err, 'Upload failed'));
     } finally {
       setUploading(false);
+    }
+  };
+
+  const handleReviewByHand = async (id) => {
+    try {
+      const res = await reviewByHand(id);
+      if (res.data.status === 'review' || res.data.status === 'completed') navigate(`/documents/inbox/${id}`);
+      else load();
+    } catch (err) {
+      message.error(errorText(err, 'Could not open this upload'));
+      load();
     }
   };
 
@@ -119,9 +137,16 @@ const Inbox = () => {
     {
       title: '',
       key: 'actions',
-      width: 90,
+      width: 120,
       render: (_, r) => (
         <Space>
+          {canEdit && WAITING.includes(r.status) && (
+            <Popconfirm title="Review by hand?"
+              description="Stop waiting for the AI reader. You add each document yourself."
+              onConfirm={() => handleReviewByHand(r.id)} okText="Review by hand">
+              <Button type="text" size="small" icon={<EditOutlined />} title="Review by hand" />
+            </Popconfirm>
+          )}
           <Button type="text" size="small" icon={<FileSearchOutlined />} title="Review"
             disabled={!['review', 'completed'].includes(r.status)}
             onClick={() => navigate(`/documents/inbox/${r.id}`)} />
@@ -171,15 +196,24 @@ const Inbox = () => {
                 Upload {pending.length} file{pending.length > 1 ? 's' : ''}
               </Button>
               <Button onClick={() => setPending([])} disabled={uploading}>Clear</Button>
+              <Checkbox checked={skipReader} onChange={(e) => setSkipReader(e.target.checked)} disabled={uploading}
+                style={{ color: colors.textSecondary }}>
+                Skip the AI reader (file by hand)
+              </Checkbox>
               {uploading && <Progress percent={progress} size="small" style={{ width: 160 }} />}
             </Space>
           )}
         </div>
       )}
 
-      {busy && (
+      {busy && !stuck && (
         <Alert type="info" showIcon style={{ marginBottom: 12 }}
           message="Reading uploads — this page refreshes by itself. Large bundles take a minute or two." />
+      )}
+      {stuck && (
+        <Alert type="warning" showIcon style={{ marginBottom: 12 }}
+          message="The AI reader is taking longer than usual — it may be down."
+          description={<>No need to wait: use <EditOutlined /> Review by hand on the upload and file the documents yourself.</>} />
       )}
 
       <Table

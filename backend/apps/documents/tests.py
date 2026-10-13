@@ -241,6 +241,83 @@ class PipelineTests(DocumentFixtures):
         self.assertEqual(res.data['status'], 'completed')
 
 
+class ManualReviewTests(DocumentFixtures):
+    """Work carries on when the AI reader (API) or the worker is down."""
+
+    def manual(self, source, user=None):
+        return self.client_for(user or self.ops).post(f'/api/documents/sources/{source.id}/manual/')
+
+    def file_by_hand(self, source):
+        client = self.client_for(self.ops)
+        sug = {'id': 'hand-1', 'state': 'pending', 'subject': 'vehicle', 'parts': [{'page': 1, 'box': []}]}
+        self.assertEqual(client.patch(f'/api/documents/sources/{source.id}/',
+                                      {'suggestions': [sug]}, format='json').status_code, 200)
+        return client.post(f'/api/documents/sources/{source.id}/confirm/', {
+            'suggestion_id': 'hand-1', 'vehicle': self.truck.id, 'number': '4363308',
+            'document_type': DocumentType.objects.get(name='Mulkiya', applies_to='truck').id,
+            'expiry_date': '2027-03-01', 'parts': [{'page': 1, 'box': []}],
+        }, format='json')
+
+    def test_queued_upload_reviewed_and_filed_by_hand(self):
+        source = self.upload()
+        with mock.patch('apps.documents.services.read_pages') as reader:
+            res = self.manual(source)
+            self.assertEqual(res.status_code, 200, res.data)
+            self.assertEqual(res.data['status'], 'review')
+            self.assertIn('by hand', res.data['error'])
+            self.assertIsNone(claim_next_source())          # the worker leaves it alone
+            reader.assert_not_called()
+        page = self.client_for(self.ops).get(f'/api/documents/sources/{source.id}/pages/2/')
+        self.assertEqual(page.status_code, 200)
+        self.assertEqual(self.file_by_hand(source).status_code, 201)
+        source.refresh_from_db()
+        self.assertEqual(source.status, 'completed')
+        self.assertEqual(Document.objects.get(vehicle=self.truck).expiry_date, date(2027, 3, 1))
+
+    def test_upload_can_skip_the_reader(self):
+        f = io.BytesIO(sample_pdf())
+        f.name = 'bundle.pdf'
+        with mock.patch('apps.documents.services.read_pages') as reader:
+            res = self.client_for(self.ops).post(
+                '/api/documents/sources/', {'files': [f], 'read': 'false'}, format='multipart')
+            self.assertEqual(res.status_code, 201, res.data)
+            self.assertEqual(res.data['created'][0]['status'], 'review')
+            self.assertEqual(res.data['created'][0]['page_count'], 2)
+            self.assertIsNone(claim_next_source())
+            reader.assert_not_called()
+
+    def test_reader_result_dropped_when_opened_by_hand_meanwhile(self):
+        source = self.upload()
+        claim_next_source()
+
+        def slow_reader(*args, **kwargs):
+            self.manual(source)                            # the team gives up waiting
+            return ai_answer(), {'input': 1, 'output': 1, 'model': 'm'}
+        with mock.patch('apps.documents.services.read_pages', side_effect=slow_reader):
+            process_source(SourceFile.objects.get(id=source.id))
+        source.refresh_from_db()
+        self.assertEqual(source.status, 'review')
+        self.assertEqual(source.suggestions, [])
+        self.assertIn('by hand', source.error)
+
+    def test_worker_skips_upload_opened_by_hand_after_claiming(self):
+        source = self.upload()
+        claimed = claim_next_source()
+        self.manual(source)
+        with mock.patch('apps.documents.services.read_pages') as reader:
+            process_source(claimed)
+            reader.assert_not_called()
+        source.refresh_from_db()
+        self.assertEqual(source.status, 'review')
+
+    def test_manual_leaves_read_uploads_alone_and_management_refused(self):
+        source = self.process(self.upload())
+        res = self.manual(source)
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(len(res.data['suggestions']), len(source.suggestions))
+        self.assertEqual(self.manual(self.upload(), user=self.mgmt).status_code, 403)
+
+
 class HistoryAndAccessTests(DocumentFixtures):
 
     def manual(self, user, expiry, number, asset=None, doc_type=None):

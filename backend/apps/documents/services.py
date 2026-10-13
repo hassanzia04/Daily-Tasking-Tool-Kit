@@ -45,14 +45,17 @@ def _scoped(queryset, user):
 
 # ── Processing ────────────────────────────────────────────────────────────────
 
-def render_pages(source):
+def render_pages(source, overwrite=True):
+    """Page images for review. overwrite=False keeps images already saved
+    (the worker may be rendering the same upload at the same time)."""
     data = source.file.open('rb').read()
     pages = []
     for index in range(pdfs.page_count(data)):
         jpeg, width, height, blank = pdfs.page_preview(data, index)
         name = page_image_name(source.id, index + 1)
-        source.file.storage.delete(name)
-        source.file.storage.save(name, ContentFile(jpeg))
+        if overwrite or not source.file.storage.exists(name):
+            source.file.storage.delete(name)
+            source.file.storage.save(name, ContentFile(jpeg))
         pages.append({'page': index + 1, 'width': width, 'height': height, 'blank': blank})
     return pages
 
@@ -164,10 +167,12 @@ def build_suggestions(source, ai_documents):
 def process_source(source):
     """Render, read and match one upload. Never raises for AI problems — the
     upload still goes to review so the team can file it by hand."""
-    source.status = 'processing'
-    source.processing_started_at = timezone.now()
-    source.error = ''
-    source.save(update_fields=['status', 'processing_started_at', 'error'])
+    now = timezone.now()
+    # Only if nobody opened it by hand since the worker claimed it
+    if not SourceFile.objects.filter(pk=source.pk, status__in=['queued', 'processing']).update(
+            status='processing', processing_started_at=now, error=''):
+        return source
+    source.status, source.processing_started_at, source.error = 'processing', now, ''
     try:
         pages = render_pages(source)
     except Exception as exc:
@@ -199,12 +204,45 @@ def process_source(source):
             if p['page'] in blank_pages:
                 p['blank'] = True
 
-    source.suggestions = build_suggestions(source, documents)
-    source.error = ' '.join(dict.fromkeys(errors))
-    source.status = 'review'
-    source.processed_at = timezone.now()
-    source.save()
+    with transaction.atomic():
+        latest = SourceFile.objects.select_for_update().get(pk=source.pk)
+        if latest.status != 'processing':
+            # The team opened it by hand while the reader was busy — their work wins
+            log.info('Source %s was opened by hand during reading; reader result dropped', source.id)
+            return latest
+        source.suggestions = build_suggestions(source, documents)
+        source.error = ' '.join(dict.fromkeys(errors))
+        source.status = 'review'
+        source.processed_at = timezone.now()
+        source.save()
     return source
+
+
+MANUAL_NOTE = 'Not read by the AI reader — file each document by hand.'
+
+
+def open_without_reading(source):
+    """Send an upload straight to review with no reader suggestions, so work
+    carries on when the AI reader or the worker is down. The pages are rendered
+    here, in the request — no API call needed."""
+    with transaction.atomic():
+        source = SourceFile.objects.select_for_update().get(pk=source.pk)
+        if source.status not in ('queued', 'processing'):
+            return source, False
+        try:
+            pages = render_pages(source, overwrite=False)
+        except Exception as exc:
+            log.exception('Rendering source %s failed', source.id)
+            source.status, source.error = 'failed', f'Could not read this file: {exc}'
+            source.processed_at = timezone.now()
+            source.save(update_fields=['status', 'error', 'processed_at'])
+            return source, False
+        source.pages, source.page_count = pages, len(pages)
+        source.suggestions, source.error = [], MANUAL_NOTE
+        source.status = 'review'
+        source.processed_at = timezone.now()
+        source.save()
+    return source, True
 
 
 def claim_next_source():
