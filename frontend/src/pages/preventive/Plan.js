@@ -1,19 +1,20 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   Table, Button, Input, Select, Space, Tag, Tooltip, Switch, Popconfirm, Modal, Alert, message,
 } from 'antd';
 import {
   FileExcelOutlined, PlusOutlined, DashboardOutlined, WarningOutlined, ReloadOutlined,
-  EditOutlined, InfoCircleOutlined, TeamOutlined,
+  EditOutlined, InfoCircleOutlined, TeamOutlined, CheckOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
-import { getPlan, exportPlan, setJobStatus, assignWorkshop } from '../../api/preventive';
+import { getPlan, exportPlan, setJobStatus, assignWorkshop, createReading } from '../../api/preventive';
 import { errorText } from '../../api/core';
 import { useAccess } from '../../context/AuthContext';
 import { colors } from '../../theme';
 import ServiceModal from './ServiceModal';
 import ReadingModal from './ReadingModal';
 import TruckDrawer from './TruckDrawer';
+import KmInput from './KmInput';
 import { STATUS, fmtDate, fmtKm, kmBasis } from './format';
 
 const { Option } = Select;
@@ -36,6 +37,15 @@ const Plan = () => {
   const [selected, setSelected] = useState([]);
   const [assignOpen, setAssignOpen] = useState(false);
   const [assignTo, setAssignTo] = useState(null);
+  // Quick km entry: one truck (clicked) or every truck ("Update km" mode)
+  const [kmMode, setKmMode] = useState(false);
+  const [kmEditId, setKmEditId] = useState(null);
+  const [kmFocusId, setKmFocusId] = useState(null);
+  const kmInputs = useRef({});
+  const kmSaved = useRef(false);
+  const registerKmInput = useCallback((id, el) => {
+    if (el) kmInputs.current[id] = el; else delete kmInputs.current[id];
+  }, []);
 
   const params = useMemo(() => ({
     department: department || undefined,
@@ -96,6 +106,75 @@ const Plan = () => {
     }
   };
 
+  // Saved as a reading dated today. The row updates in place (no re-sorting
+  // under the cursor); the full plan reloads when km entry ends.
+  const saveKm = async (truck, km) => {
+    const today = dayjs().format('YYYY-MM-DD');
+    try {
+      await createReading({ vehicle: truck.id, reading_date: today, odometer_km: km });
+    } catch (err) {
+      message.error(`${truck.reg_no}: ${errorText(err)}`);
+      return false;
+    }
+    kmSaved.current = true;
+    setData(d => ({
+      ...d,
+      trucks: d.trucks.map(t => {
+        if (t.id !== truck.id) return t;
+        const next = t.next_service && { ...t.next_service, remaining_km: t.next_service.due_km - km, projected_date: null };
+        const remaining = next?.remaining_km;
+        const status = t.status === 'no_plan' || remaining == null ? t.status
+          : remaining < 0 ? 'overdue' : remaining <= d.due_soon_km ? 'due_soon' : 'ok';
+        return {
+          ...t, current_km: km, current_as_of: today, warning: '', ivms_km_since: null,
+          anchor: { kind: 'reading', date: today, km, label: 'Manual reading' },
+          next_service: next, status,
+        };
+      }),
+    }));
+    return true;
+  };
+
+  // Km boxes in the order they appear on screen, whatever the table is sorted by
+  const kmBoxesOnScreen = () => Object.entries(kmInputs.current).sort(([, a], [, b]) =>
+    (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
+
+  useEffect(() => {
+    if (!kmMode) return undefined;
+    const frame = requestAnimationFrame(() => kmBoxesOnScreen()[0]?.[1].querySelector('input')?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [kmMode]);
+
+  const nextKmTruck = (truck) => {
+    if (!kmMode) {
+      setKmEditId(null);
+      if (kmSaved.current) {
+        kmSaved.current = false;
+        load();
+      }
+      return;
+    }
+    const boxes = kmBoxesOnScreen();
+    const i = boxes.findIndex(([id]) => Number(id) === truck.id);
+    const next = boxes[i + 1];
+    if (next) {
+      next[1].querySelector('input')?.focus();
+      setKmFocusId(Number(next[0]));
+    } else {
+      message.success('Last truck — press Done to refresh the plan');
+    }
+  };
+
+  const endKmEntry = () => {
+    setKmMode(false);
+    setKmEditId(null);
+    setKmFocusId(null);
+    if (kmSaved.current) {
+      kmSaved.current = false;
+      load();
+    }
+  };
+
   const handleAssign = async () => {
     try {
       await assignWorkshop(selected, assignTo);
@@ -135,15 +214,38 @@ const Plan = () => {
       width: 120,
       align: 'right',
       sorter: (a, b) => (a.current_km ?? -1) - (b.current_km ?? -1),
-      render: (_, t) => (
-        <Tooltip title={<div>{kmBasis(t)}{t.warning && t.anchor ? <div style={{ marginTop: 6 }}>{t.warning}</div> : null}</div>}>
-          <span style={{ fontWeight: 600 }}>
-            {t.warning && <WarningOutlined style={{ color: colors.amber, marginRight: 4 }} />}
-            {fmtKm(t.current_km)}
-          </span>
-          <div style={muted}>{t.current_as_of ? fmtDate(t.current_as_of) : ''}</div>
-        </Tooltip>
-      ),
+      render: (_, t) => {
+        if (canEdit && (kmMode || kmEditId === t.id)) {
+          return (
+            <KmInput
+              truck={t}
+              registerRef={registerKmInput}
+              autoFocus={kmEditId === t.id || kmFocusId === t.id}
+              onSave={saveKm}
+              onNext={nextKmTruck}
+              onCancel={() => (kmMode ? endKmEntry() : setKmEditId(null))}
+            />
+          );
+        }
+        const display = (
+          <>
+            <span style={{ fontWeight: 600 }}>
+              {t.warning && <WarningOutlined style={{ color: colors.amber, marginRight: 4 }} />}
+              {fmtKm(t.current_km)}
+              {canEdit && <EditOutlined style={{ color: colors.textSecondary, fontSize: 11, marginLeft: 6 }} />}
+            </span>
+            <div style={muted}>{t.current_as_of ? fmtDate(t.current_as_of) : ''}</div>
+          </>
+        );
+        return (
+          <Tooltip title={<div>{kmBasis(t)}{t.warning && t.anchor ? <div style={{ marginTop: 6 }}>{t.warning}</div> : null}
+            {canEdit && <div style={{ marginTop: 6 }}>Click to enter today's dashboard km</div>}</div>}>
+            {canEdit
+              ? <div style={{ cursor: 'pointer' }} onClick={() => setKmEditId(t.id)}>{display}</div>
+              : display}
+          </Tooltip>
+        );
+      },
     },
     {
       title: 'Next Service',
@@ -329,6 +431,15 @@ const Plan = () => {
             <Switch size="small" checked={showHistory} onChange={toggleHistory} />
             <span style={{ color: colors.textSecondary, fontSize: 12 }}>Service history</span>
           </Space>
+          {canEdit && (kmMode
+            ? <Button type="primary" icon={<CheckOutlined />} onClick={endKmEntry}>Done</Button>
+            : <Tooltip title="Type today's dashboard km for each truck — Enter saves and moves to the next">
+                <Button icon={<DashboardOutlined />} onClick={() => {
+                  setKmEditId(null);
+                  setKmFocusId(null);
+                  setKmMode(true);
+                }}>Update km</Button>
+              </Tooltip>)}
           <Button icon={<ReloadOutlined />} onClick={load} />
           <Button icon={<FileExcelOutlined />} loading={exporting} onClick={handleExport}>Export Excel</Button>
         </Space>
@@ -358,7 +469,7 @@ const Plan = () => {
         bordered={showHistory}
         scroll={{ x: 'max-content' }}
         rowSelection={canConfigure ? { selectedRowKeys: selected, onChange: setSelected, fixed: true } : undefined}
-        pagination={{ pageSize: 50, showTotal: t => `${t} trucks`, showSizeChanger: false }}
+        pagination={kmMode ? false : { pageSize: 50, showTotal: t => `${t} trucks`, showSizeChanger: false }}
         locale={{
           emptyText: isWorkshop
             ? 'No trucks are assigned to your workshop yet.'
