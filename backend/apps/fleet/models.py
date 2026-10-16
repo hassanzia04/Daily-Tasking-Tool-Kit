@@ -77,6 +77,12 @@ class Vehicle(models.Model):
     # Change it through the transfer action, never directly.
     department = models.ForeignKey(
         'core.Department', on_delete=models.PROTECT, related_name='vehicles')
+    # Retired (sold, scrapped, left): set by an admin through the retire action.
+    # Records stay; from this date it is out of operations, compliance and plans.
+    retired_on = models.DateField(null=True, blank=True)
+    retired_reason = models.CharField(max_length=255, blank=True, default='')
+    retired_by = models.ForeignKey(
+        'auth.User', on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

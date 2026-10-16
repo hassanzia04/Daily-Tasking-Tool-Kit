@@ -8,6 +8,9 @@ export const createDriver = (data) => api.post('/drivers/drivers/', data);
 export const updateDriver = (id, data) => api.patch(`/drivers/drivers/${id}/`, data);
 export const deleteDriver = (id) => api.delete(`/drivers/drivers/${id}/`);
 export const bulkCreateDrivers = (rows) => api.post('/drivers/drivers/bulk/', rows);
+// Admins only: retire (left the company) or bring back — records are kept
+export const retireDriver = (id, data) => api.post(`/drivers/drivers/${id}/retire/`, data);
+export const reinstateDriver = (id, data) => api.post(`/drivers/drivers/${id}/reinstate/`, data);
 
 // Nationalities
 export const getNationalities = () => api.get('/drivers/nationalities/');

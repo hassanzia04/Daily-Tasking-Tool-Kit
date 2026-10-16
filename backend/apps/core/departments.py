@@ -82,6 +82,10 @@ def ensure_operational(asset, on_date, field_name, user=None):
     and a user restricted to some departments only logs records for theirs."""
     if asset is None or on_date is None:
         return
+    if asset.retired_on and on_date >= asset.retired_on:
+        label = getattr(asset, 'reg_no', None) or asset.full_name
+        raise serializers.ValidationError({
+            field_name: f'{label} was retired on {asset.retired_on:%d/%m/%Y}.'})
     department = department_on(asset, on_date)
     if user is not None:
         from .access import scoped_department_ids
@@ -154,7 +158,7 @@ def _clear_idle_attendance(asset, on_date, remarks):
     rows.delete()
     span = f'{dates[0]:%d/%m/%Y}' + (f' to {dates[-1]:%d/%m/%Y}' if len(dates) > 1 else '')
     note = f'Removed {len(dates)} idle attendance entr{"y" if len(dates) == 1 else "ies"} ({span}).'
-    return f'{remarks} {note}'.strip()
+    return f"{remarks.rstrip(' .')}. {note}" if remarks.strip() else note
 
 
 @transaction.atomic
@@ -162,6 +166,9 @@ def transfer_department(asset, department, on_date, user=None, remarks=''):
     model, field = _assignment_model(asset)
     label = getattr(asset, 'reg_no', None) or asset.full_name
 
+    if asset.retired_on:
+        raise serializers.ValidationError(
+            {'department': f'{label} is retired — reinstate it before moving it.'})
     if department.id == asset.department_id:
         raise serializers.ValidationError(
             {'department': f'{label} is already in {department.name}.'})
@@ -194,4 +201,64 @@ def transfer_department(asset, department, on_date, user=None, remarks=''):
     })
     asset.department = department
     asset.save()
+    return asset
+
+
+# ── Retiring ──────────────────────────────────────────────────────────────────
+# A sold, scrapped or departed driver/vehicle keeps every record. Retiring closes
+# its department membership the day before the retirement date, so reports,
+# dropdowns, compliance and plans stop counting it from then on — earlier dates
+# are untouched. Admins only (see the retire/reinstate actions).
+
+@transaction.atomic
+def retire_asset(asset, on_date, user=None, reason=''):
+    model, field = _assignment_model(asset)
+    label = getattr(asset, 'reg_no', None) or asset.full_name
+    asset = type(asset).objects.select_for_update().get(pk=asset.pk)
+    if asset.retired_on:
+        raise serializers.ValidationError(
+            {'date': f'{label} was already retired on {asset.retired_on:%d/%m/%Y}.'})
+    if on_date > date_type.today():
+        raise serializers.ValidationError({'date': 'Retirement date cannot be in the future.'})
+    current = model.objects.select_for_update().filter(**{field: asset}, end_date__isnull=True).first()
+    if current and current.start_date and on_date <= current.start_date:
+        raise serializers.ValidationError({
+            'date': f'{label} joined {current.department.name} on '
+                    f'{current.start_date:%d/%m/%Y}; retire it after that.'})
+    reason_blocking = _operations_after(asset, on_date)
+    if reason_blocking:
+        raise serializers.ValidationError(
+            {'date': f'{label} cannot be retired from {on_date:%d/%m/%Y}: {reason_blocking}.'})
+
+    reason = _clear_idle_attendance(asset, on_date, (reason or '').strip())
+    if current:
+        current.end_date = on_date - timedelta(days=1)
+        current.save(update_fields=['end_date'])
+    asset.retired_on, asset.retired_reason, asset.retired_by = on_date, reason[:255], user
+    asset.save(update_fields=['retired_on', 'retired_reason', 'retired_by', 'updated_at'])
+    return asset
+
+
+@transaction.atomic
+def reinstate_asset(asset, on_date, user=None):
+    """Undo a retirement: back in its last department from on_date."""
+    model, field = _assignment_model(asset)
+    label = getattr(asset, 'reg_no', None) or asset.full_name
+    asset = type(asset).objects.select_for_update().get(pk=asset.pk)
+    if not asset.retired_on:
+        raise serializers.ValidationError({'date': f'{label} is not retired.'})
+    if on_date > date_type.today():
+        raise serializers.ValidationError({'date': 'Reinstatement date cannot be in the future.'})
+    if on_date < asset.retired_on:
+        raise serializers.ValidationError({
+            'date': f'{label} was retired on {asset.retired_on:%d/%m/%Y}; '
+                    f'reinstate it from that date or later.'})
+    note = f'Reinstated — retired on {asset.retired_on:%d/%m/%Y}'
+    note += f' ({asset.retired_reason})' if asset.retired_reason else ''
+    model.objects.create(**{
+        field: asset, 'department_id': asset.department_id, 'start_date': on_date,
+        'transferred_by': user, 'remarks': note[:500],
+    })
+    asset.retired_on, asset.retired_reason, asset.retired_by = None, '', None
+    asset.save(update_fields=['retired_on', 'retired_reason', 'retired_by', 'updated_at'])
     return asset

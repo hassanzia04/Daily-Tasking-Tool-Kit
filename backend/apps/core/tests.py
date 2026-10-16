@@ -306,6 +306,116 @@ class OperationsScopeTests(DepartmentFixtures):
         self.assertEqual(email['total_drivers'], 1)
 
 
+class RetireTests(DepartmentFixtures):
+    """Sold/scrapped vehicles and departed drivers: admins retire them, records stay."""
+
+    def retire(self, asset, days_ago=0, user=None, reason='Sold'):
+        path = 'fleet/vehicles' if hasattr(asset, 'reg_no') else 'drivers/drivers'
+        return self.client_for(user or self.admin).post(
+            f'/api/{path}/{asset.id}/retire/',
+            {'date': self.today - timedelta(days=days_ago), 'reason': reason}, format='json')
+
+    def test_only_admins_can_retire_or_reinstate(self):
+        truck = self.truck('154 HK')
+        for user in (self.hod, self.ops, self.mgmt):
+            self.assertEqual(self.retire(truck, user=user).status_code, 403)
+            self.assertEqual(self.client_for(user).post(
+                f'/api/fleet/vehicles/{truck.id}/reinstate/', {'date': self.today}, format='json').status_code, 403)
+        res = self.retire(truck)
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data['retired_on'], str(self.today))
+        self.assertEqual(res.data['retired_by_name'], 'admin')
+        # Not editable through the normal edit form
+        self.client_for(self.ops).patch(f'/api/fleet/vehicles/{truck.id}/', {'retired_on': None}, format='json')
+        truck.refresh_from_db()
+        self.assertEqual(truck.retired_on, self.today)
+
+    def test_retired_vehicle_leaves_reports_lists_and_plans_from_the_date(self):
+        from apps.documents.compliance import tracked_assets
+        from apps.preventive.plan import pm_trucks
+        self.gt.preventive_maintenance = True
+        self.gt.save()
+        truck = self.truck('154 HK')
+        self.truck('317 RA')
+        retired_on = self.today - timedelta(days=2)
+        self.assertEqual(self.retire(truck, days_ago=2).status_code, 200)
+
+        client = self.client_for(self.ops)
+        daily = lambda d: client.get(f'/api/operations/reports/daily/?date={d}').data['fleet']['total_trucks']
+        self.assertEqual(daily(retired_on - timedelta(days=1)), 2)   # history unchanged
+        self.assertEqual(daily(retired_on), 1)
+        listed = lambda q: [v['reg_no'] for v in client.get(f'/api/fleet/vehicles/?{q}').data['results']]
+        self.assertEqual(listed('operational=true'), ['317 RA'])
+        self.assertEqual(listed('retired=true'), ['154 HK'])
+        self.assertEqual(sorted(listed('')), ['154 HK', '317 RA'])   # still viewable
+        self.assertNotIn(truck, tracked_assets()[1])
+        self.assertNotIn(truck, pm_trucks())
+
+        driver = self.driver('62499501', 'Abid Hussain')
+        res = client.post('/api/operations/trips/', {
+            'date': str(self.today), 'truck': truck.id, 'driver': driver.id,
+            'project': self.project.id, 'route': self.route.id, 'status': 'loading',
+        }, format='json')
+        self.assertEqual(res.status_code, 400)
+        self.assertIn('retired', str(res.data['truck']))
+        res = client.post(f'/api/fleet/vehicles/{truck.id}/transfer/',
+                          {'department': self.project_dept.id, 'date': self.today}, format='json')
+        self.assertIn('reinstate', str(res.data['department']))
+
+    def test_retire_refused_while_operations_continue(self):
+        truck = self.truck('154 HK')
+        driver = self.driver('62499501', 'Abid Hussain')
+        Trip.objects.create(date=self.today - timedelta(days=1), truck=truck, driver=driver,
+                            project=self.project, route=self.route, revenue=0,
+                            status='loading', logged_by=self.ops)
+        res = self.retire(truck, days_ago=3)
+        self.assertEqual(res.status_code, 400)
+        self.assertIn('trip', str(res.data['date']))
+        self.assertIn('trip', str(self.retire(driver, days_ago=3).data['date']))
+
+    def test_driver_retire_clears_idle_days_and_reinstate_restores(self):
+        driver = self.driver('62499501', 'Abid Hussain')
+        for days_ago in (2, 1):
+            DriverAttendance.objects.create(driver=driver, date=self.today - timedelta(days=days_ago),
+                                            status='idle', logged_by=self.ops)
+        res = self.retire(driver, days_ago=2, reason='Resigned')
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertIn('Resigned. Removed 2 idle attendance entries', res.data['retired_reason'])
+        self.assertFalse(DriverAttendance.objects.filter(driver=driver).exists())
+        client = self.client_for(self.ops)
+        self.assertEqual(client.get(
+            f'/api/operations/reports/daily/?date={self.today}').data['drivers']['total_active'], 0)
+
+        self.assertEqual(self.client_for(self.admin).post(
+            f'/api/drivers/drivers/{driver.id}/reinstate/', {'date': self.today - timedelta(days=3)},
+            format='json').status_code, 400)                      # before the retirement
+        res = self.client_for(self.admin).post(
+            f'/api/drivers/drivers/{driver.id}/reinstate/', {'date': self.today}, format='json')
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertIsNone(res.data['retired_on'])
+        self.assertEqual(client.get(
+            f'/api/operations/reports/daily/?date={self.today}').data['drivers']['total_active'], 1)
+        self.assertEqual(client.get(
+            f'/api/operations/reports/daily/?date={self.today - timedelta(days=1)}').data['drivers']['total_active'], 0)
+        history = client.get(f'/api/drivers/drivers/{driver.id}/department-history/').data
+        self.assertEqual(len(history), 2)
+        self.assertIn('Reinstated', history[1]['remarks'])
+
+    def test_delete_explains_what_blocks_it(self):
+        truck = self.truck('154 HK')
+        driver = self.driver('62499501', 'Abid Hussain')
+        for _ in range(2):
+            Trip.objects.create(date=self.today, truck=truck, driver=driver, project=self.project,
+                                route=self.route, revenue=0, status='loading', logged_by=self.ops)
+        res = self.client_for(self.ops).delete(f'/api/fleet/vehicles/{truck.id}/')
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("154 HK can't be deleted: it has 2 trips", res.data['error'])
+        self.assertIn('Ask an admin to retire it', res.data['error'])
+        self.assertTrue(Vehicle.objects.filter(id=truck.id).exists())
+        unused = self.truck('317 RA')
+        self.assertEqual(self.client_for(self.ops).delete(f'/api/fleet/vehicles/{unused.id}/').status_code, 204)
+
+
 class AccessTests(DepartmentFixtures):
 
     def test_management_is_read_only(self):

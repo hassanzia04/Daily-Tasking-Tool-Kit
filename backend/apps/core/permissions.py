@@ -69,5 +69,13 @@ class HODWriteAccess(BasePermission):
         return request.method in SAFE_METHODS or is_hod(request.user)
 
 
+class SuperuserOnly(BasePermission):
+    """Admins — the users who see the Admin page."""
+    message = 'Only an admin can do this.'
+
+    def has_permission(self, request, view):
+        return bool(request.user and request.user.is_superuser)
+
+
 # Viewsets that belong to operations (trips, attendance, maintenance, projects…)
 OPERATIONS_PERMISSIONS = [IsAuthenticated, RoleWriteAccess, OperationsAccess]

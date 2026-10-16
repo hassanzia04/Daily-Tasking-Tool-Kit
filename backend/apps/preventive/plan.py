@@ -24,6 +24,7 @@ def pm_trucks(user=None):
     Outsourced Maintenance users only get the trucks assigned to their workshop."""
     trucks = Vehicle.objects.filter(
         type='truck',
+        retired_on__isnull=True,
         department__preventive_maintenance=True,
         department__is_active=True,
     ).select_related('make', 'department', 'pm_settings__workshop', 'telematics_unit')

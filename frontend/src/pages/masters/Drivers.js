@@ -3,7 +3,7 @@ import {
   Table, Button, Drawer, Form, Input, Select, DatePicker,
   Switch, Space, Popconfirm, Tag, message,
 } from 'antd';
-import { PlusOutlined, EditOutlined, DeleteOutlined, UploadOutlined, SwapOutlined, FileProtectOutlined } from '@ant-design/icons';
+import { PlusOutlined, EditOutlined, DeleteOutlined, UploadOutlined, SwapOutlined, FileProtectOutlined, StopOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import {
   createDriver, updateDriver, deleteDriver, bulkCreateDrivers,
@@ -14,6 +14,7 @@ import { errorText } from '../../api/core';
 import { useAccess } from '../../context/AuthContext';
 import CsvUploadModal from '../../components/CsvUploadModal';
 import DepartmentTransferModal from '../../components/DepartmentTransferModal';
+import RetireModal from '../../components/RetireModal';
 import AssetDocumentsModal from '../../components/AssetDocumentsModal';
 import { colors } from '../../theme';
 import useUnsavedWarning from '../../hooks/useUnsavedWarning';
@@ -35,11 +36,13 @@ const STATUS_COLOR = { active: 'green', on_leave: 'orange', inactive: 'default' 
 const STATUS_LABEL = { active: 'Active', on_leave: 'Annual Leave', inactive: 'Inactive' };
 
 const Drivers = () => {
-  const { canEdit, canAccessOperations, defaultDepartmentId } = useAccess();
+  const { canEdit, canAccessOperations, defaultDepartmentId, isAdmin } = useAccess();
   const [activeFilter, setActiveFilter] = useState(null);
   const [departments, setDepartments] = useState([]);
   const [departmentFilter, setDepartmentFilter] = useState(null);
   const [transferring, setTransferring] = useState(null);
+  const [retiring, setRetiring] = useState(null);
+  const [showRetired, setShowRetired] = useState(false);
   const [documentsFor, setDocumentsFor] = useState(null);
 
   // Drivers state
@@ -157,8 +160,8 @@ const Drivers = () => {
       await deleteDriver(id);
       message.success('Deleted');
       loadDrivers(activeFilter === 'on_leave' ? null : activeFilter);
-    } catch {
-      message.error('Cannot delete — driver may have trip records');
+    } catch (err) {
+      message.error(errorText(err, 'Cannot delete — driver may have trip records'), 8);
     }
   };
 
@@ -225,7 +228,16 @@ const Drivers = () => {
       dataIndex: 'full_name',
       key: 'full_name',
       sorter: (a, b) => (a.full_name || '').localeCompare(b.full_name || ''),
-      render: t => <span style={{ color: colors.textPrimary, fontWeight: 600 }}>{t}</span>,
+      render: (t, r) => (
+        <span style={{ color: r.retired_on ? colors.textSecondary : colors.textPrimary, fontWeight: 600 }}>
+          {t}
+          {r.retired_on && (
+            <Tag style={{ marginLeft: 6, fontWeight: 400 }} title={r.retired_reason || undefined}>
+              Retired {dayjs(r.retired_on).format('DD/MM/YYYY')}
+            </Tag>
+          )}
+        </span>
+      ),
     },
     {
       title: 'Civil ID',
@@ -281,11 +293,16 @@ const Drivers = () => {
     {
       title: '',
       key: 'actions',
-      width: canEdit ? 140 : 80,
+      width: canEdit ? (isAdmin ? 170 : 140) : 80,
       render: (_, record) => (
         <Space>
           <Button type="text" size="small" icon={<FileProtectOutlined />} title="Documents"
             onClick={() => setDocumentsFor({ title: `${record.full_name} — Documents`, assets: { drivers: [record.id] } })} />
+          {isAdmin && (
+            <Button type="text" size="small" icon={<StopOutlined />}
+              title={record.retired_on ? 'Reinstate' : 'Retire (left the company)'}
+              onClick={() => setRetiring(record)} />
+          )}
           <Button type="text" size="small" icon={<SwapOutlined />} title="Department & transfers"
             onClick={() => setTransferring(record)} />
           {canEdit && (
@@ -379,9 +396,10 @@ const Drivers = () => {
     { label: 'Inactive', value: 'inactive' },
   ];
 
-  const visibleDrivers = departmentFilter
-    ? drivers.filter(d => d.department === departmentFilter)
-    : drivers;
+  // Retired drivers stay on file but are hidden unless asked for
+  const retiredCount = drivers.filter(d => d.retired_on).length;
+  const visibleDrivers = drivers.filter(d =>
+    (!departmentFilter || d.department === departmentFilter) && (showRetired || !d.retired_on));
 
   const handleBulkUpload = async (rows) => {
     const res = await bulkCreateDrivers(rows);
@@ -433,6 +451,12 @@ const Drivers = () => {
           >
             {departments.map(d => <Option key={d.id} value={d.id}>{d.name}</Option>)}
           </Select>
+        )}
+        {!isLeaveView && retiredCount > 0 && (
+          <Space size={6} style={{ marginLeft: 8 }}>
+            <Switch size="small" checked={showRetired} onChange={setShowRetired} />
+            <span style={{ color: colors.textSecondary, fontSize: 12 }}>Show retired ({retiredCount})</span>
+          </Space>
         )}
       </Space>
 
@@ -544,6 +568,13 @@ const Drivers = () => {
         onTransferred={() => { setTransferring(null); loadDrivers(activeFilter === 'on_leave' ? null : activeFilter); }}
       />
 
+      <RetireModal
+        kind="driver"
+        asset={retiring}
+        onClose={() => setRetiring(null)}
+        onDone={() => { setRetiring(null); loadDrivers(activeFilter === 'on_leave' ? null : activeFilter); }}
+      />
+
       {/* Leave Drawer */}
       <Drawer
         title={editingLeave ? 'Edit Leave Record' : 'Add Leave Record'}
@@ -562,7 +593,7 @@ const Drivers = () => {
         <Form form={leaveForm} layout="vertical" onFinish={handleLeaveSave}>
           <Form.Item name="driver" label="Driver" rules={[{ required: true, message: 'Required' }]}>
             <Select showSearch optionFilterProp="children" placeholder="Select driver">
-              {drivers.filter(d => d.department_logs_operations)
+              {drivers.filter(d => d.department_logs_operations && !d.retired_on)
                 .map(d => <Option key={d.id} value={d.id}>{d.full_name}</Option>)}
             </Select>
           </Form.Item>

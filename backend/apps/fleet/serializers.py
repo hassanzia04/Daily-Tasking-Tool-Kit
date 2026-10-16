@@ -34,11 +34,14 @@ class VehicleSerializer(serializers.ModelSerializer):
     department_name = serializers.CharField(source='department.name', read_only=True)
     department_logs_operations = serializers.BooleanField(
         source='department.logs_operations', read_only=True)
+    retired_by_name = serializers.CharField(source='retired_by.username', read_only=True, default=None)
 
     class Meta:
         model = Vehicle
         fields = '__all__'
         extra_kwargs = {'department': {'required': False}}
+        # Changed only through the retire/reinstate actions (admins)
+        read_only_fields = ['retired_on', 'retired_reason', 'retired_by']
 
     def validate(self, data):
         return validate_department(self, data)

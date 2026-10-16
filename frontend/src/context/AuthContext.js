@@ -64,6 +64,8 @@ export const useAccess = () => {
   return {
     canEdit: !!user?.can_edit,
     isHod: !!user?.is_hod,
+    // Admins (Admin tab): retire / reinstate drivers and vehicles
+    isAdmin: !!user?.is_superuser,
     canAccessOperations: !!user?.can_access_operations,
     canAccessPreventive: !!user?.can_access_preventive,
     // KPI report: HOD and the users HOD picked; only HOD sets targets and access

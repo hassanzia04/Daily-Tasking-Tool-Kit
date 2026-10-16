@@ -20,6 +20,11 @@ class TransferSerializer(serializers.Serializer):
     remarks = serializers.CharField(required=False, allow_blank=True, default='')
 
 
+class RetireSerializer(serializers.Serializer):
+    date = serializers.DateField()
+    reason = serializers.CharField(required=False, allow_blank=True, default='', max_length=200)
+
+
 # Works for both VehicleDepartmentAssignment and DriverDepartmentAssignment
 class DepartmentAssignmentSerializer(serializers.Serializer):
     id = serializers.IntegerField()

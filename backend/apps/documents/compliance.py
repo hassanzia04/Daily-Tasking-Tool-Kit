@@ -135,11 +135,12 @@ def models_q(drivers, vehicles):
 
 
 def tracked_assets(department_ids=None):
-    """Drivers (not inactive) and vehicles, optionally limited to some departments."""
+    """Drivers (not inactive) and vehicles, optionally limited to some departments.
+    Retired ones are left out — their documents stay on file but are no longer chased."""
     from apps.drivers.models import Driver
     from apps.fleet.models import Vehicle
-    drivers = Driver.objects.exclude(status='inactive').select_related('department')
-    vehicles = Vehicle.objects.select_related('department')
+    drivers = Driver.objects.exclude(status='inactive').filter(retired_on__isnull=True).select_related('department')
+    vehicles = Vehicle.objects.filter(retired_on__isnull=True).select_related('department')
     if department_ids is not None:
         drivers = drivers.filter(department_id__in=department_ids)
         vehicles = vehicles.filter(department_id__in=department_ids)

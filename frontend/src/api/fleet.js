@@ -10,6 +10,9 @@ export const createVehicle = (data) => api.post('/fleet/vehicles/', data);
 export const updateVehicle = (id, data) => api.patch(`/fleet/vehicles/${id}/`, data);
 export const deleteVehicle = (id) => api.delete(`/fleet/vehicles/${id}/`);
 export const bulkCreateVehicles = (rows) => api.post('/fleet/vehicles/bulk/', rows);
+// Admins only: retire (sold/scrapped) or bring back — records are kept
+export const retireVehicle = (id, data) => api.post(`/fleet/vehicles/${id}/retire/`, data);
+export const reinstateVehicle = (id, data) => api.post(`/fleet/vehicles/${id}/reinstate/`, data);
 
 // Makes
 export const getVehicleMakes = (vehicleType) =>

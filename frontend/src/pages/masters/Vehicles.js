@@ -22,6 +22,7 @@ import {
   UploadOutlined,
   SwapOutlined,
   FileProtectOutlined,
+  StopOutlined,
 } from "@ant-design/icons";
 import dayjs from "dayjs";
 import {
@@ -38,6 +39,7 @@ import { errorText } from "../../api/core";
 import { useAccess } from "../../context/AuthContext";
 import CsvUploadModal from "../../components/CsvUploadModal";
 import DepartmentTransferModal from "../../components/DepartmentTransferModal";
+import RetireModal from "../../components/RetireModal";
 import AssetDocumentsModal from "../../components/AssetDocumentsModal";
 import { colors } from "../../theme";
 import useUnsavedWarning from "../../hooks/useUnsavedWarning";
@@ -65,7 +67,9 @@ const CSV_COLUMNS = [
 const { Option } = Select;
 
 const Vehicles = () => {
-  const { canEdit, canAccessOperations, defaultDepartmentId } = useAccess();
+  const { canEdit, canAccessOperations, defaultDepartmentId, isAdmin } = useAccess();
+  const [showRetired, setShowRetired] = useState(false);
+  const [retiring, setRetiring] = useState(null);
   const [departments, setDepartments] = useState([]);
   const [departmentFilter, setDepartmentFilter] = useState(null);
   const [transferring, setTransferring] = useState(null);
@@ -124,12 +128,15 @@ const Vehicles = () => {
     load();
   }, []); // eslint-disable-line
 
-  const inDepartment = (v) => !departmentFilter || v.department === departmentFilter;
+  // Retired vehicles stay on file but are hidden unless asked for
+  const inDepartment = (v) => (!departmentFilter || v.department === departmentFilter)
+    && (showRetired || !v.retired_on);
   const trucks = vehicles.filter((v) => v.type === "truck" && inDepartment(v));
   const trailers = vehicles.filter((v) => v.type === "trailer" && inDepartment(v));
-  // Pairings are an operations record — only vehicles in departments that log operations
-  const opTrucks = trucks.filter((v) => v.department_logs_operations);
-  const opTrailers = trailers.filter((v) => v.department_logs_operations);
+  const retiredCount = vehicles.filter((v) => v.retired_on).length;
+  // Pairings are an operations record — only in-service vehicles in departments that log operations
+  const opTrucks = trucks.filter((v) => v.department_logs_operations && !v.retired_on);
+  const opTrailers = trailers.filter((v) => v.department_logs_operations && !v.retired_on);
 
   // Filtered lookup options by selected vehicle type
   const filteredMakes = makes.filter((m) => m.vehicle_type === formType);
@@ -189,8 +196,8 @@ const Vehicles = () => {
       await deleteVehicle(id);
       message.success("Deleted");
       load();
-    } catch {
-      message.error("Cannot delete — vehicle may be in use");
+    } catch (err) {
+      message.error(errorText(err, "Cannot delete — vehicle may be in use"), 8);
     }
   };
 
@@ -265,15 +272,20 @@ const Vehicles = () => {
       dataIndex: "reg_no",
       key: "reg_no",
       sorter: (a, b) => (a.reg_no || "").localeCompare(b.reg_no || ""),
-      render: (t) => (
+      render: (t, r) => (
         <span
           style={{
-            color: colors.textPrimary,
+            color: r.retired_on ? colors.textSecondary : colors.textPrimary,
             fontWeight: 600,
             fontFamily: "monospace",
           }}
         >
           {t}
+          {r.retired_on && (
+            <Tag style={{ marginLeft: 6, fontFamily: "inherit" }} title={r.retired_reason || undefined}>
+              Retired {dayjs(r.retired_on).format("DD/MM/YYYY")}
+            </Tag>
+          )}
         </span>
       ),
     },
@@ -329,7 +341,7 @@ const Vehicles = () => {
     {
       title: "",
       key: "actions",
-      width: canEdit ? 140 : 80,
+      width: canEdit ? (isAdmin ? 170 : 140) : 80,
       render: (_, record) => (
         <Space>
           <Button
@@ -339,6 +351,15 @@ const Vehicles = () => {
             title="Documents"
             onClick={() => openDocuments(record)}
           />
+          {isAdmin && (
+            <Button
+              type="text"
+              size="small"
+              icon={<StopOutlined />}
+              title={record.retired_on ? "Reinstate" : "Retire (sold / scrapped)"}
+              onClick={() => setRetiring(record)}
+            />
+          )}
           <Button
             type="text"
             size="small"
@@ -518,6 +539,14 @@ const Vehicles = () => {
           VEHICLES
         </span>
         <Space>
+          {activeTab !== "pairings" && retiredCount > 0 && (
+            <Space size={6}>
+              <Switch size="small" checked={showRetired} onChange={setShowRetired} />
+              <span style={{ color: colors.textSecondary, fontSize: 12 }}>
+                Show retired ({retiredCount})
+              </span>
+            </Space>
+          )}
           {activeTab !== "pairings" && departments.length > 1 && (
             <Select
               allowClear
@@ -713,6 +742,16 @@ const Vehicles = () => {
         onClose={() => setTransferring(null)}
         onTransferred={() => {
           setTransferring(null);
+          load();
+        }}
+      />
+
+      <RetireModal
+        kind="vehicle"
+        asset={retiring}
+        onClose={() => setRetiring(null)}
+        onDone={() => {
+          setRetiring(null);
           load();
         }}
       />
