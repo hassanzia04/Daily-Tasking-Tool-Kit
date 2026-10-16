@@ -59,7 +59,15 @@ def _rank(ivms_vehicle):
 
 def link_units(provider, ivms_vehicles):
     """Match IVMS vehicles to trucks. Returns (linked {truck id: IvmsVehicle}, unmatched list)."""
-    trucks = {normalize_plate(v.reg_no): v for v in Vehicle.objects.filter(type='truck')}
+    # Two trucks written differently ("6589 DS" / "6589DS") are one plate to MiX —
+    # link the one whose department runs the plan
+    same_plate = {}
+    for v in Vehicle.objects.filter(type='truck').select_related('department'):
+        same_plate.setdefault(normalize_plate(v.reg_no), []).append(v)
+    trucks = {
+        key: max(found, key=lambda v: (v.department.preventive_maintenance, v.department.is_active, v.id))
+        for key, found in same_plate.items()
+    }
     best = {}
     unmatched = []
     for iv in ivms_vehicles:

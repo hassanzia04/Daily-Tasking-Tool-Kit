@@ -227,6 +227,7 @@ def _ENDPOINTS(t):
         '/api/auth/me/': scoped(), '/api/auth/change-password/': ACCOUNT,
         # Admin page (superusers)
         '/api/admin/users/': ADMIN, '/api/admin/users/1/': ADMIN, '/api/admin/report-config/': ADMIN,
+        '/api/admin/service-reminders/preview/': ADMIN,     # every department's trucks — admins only
         # API index pages — only list URLs
         '/api/core/': SHARED, '/api/documents/': SHARED, '/api/drivers/': SHARED, '/api/fleet/': SHARED,
         '/api/operations/': SHARED, '/api/preventive/': SHARED, '/api/projects/': SHARED,

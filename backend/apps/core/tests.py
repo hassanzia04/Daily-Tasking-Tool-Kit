@@ -485,6 +485,7 @@ class ScheduledEmailTests(DepartmentFixtures):
         self.cfg.recipients = 'boss@example.com'
         self.cfg.send_hour, self.cfg.send_minute = 18, 30
         self.cfg.digest_hour, self.cfg.digest_minute = 10, 0
+        self.cfg.service_enabled = False     # service reminders: apps/preventive ServiceReminderTests
         self.cfg.save()
         self.gt.alert_recipients = 'ops@example.com'
         self.gt.save()

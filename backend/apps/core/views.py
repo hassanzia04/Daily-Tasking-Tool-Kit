@@ -240,6 +240,13 @@ class ReportConfigView(APIView):
             'digest_minute': cfg.digest_minute,
             'digest_last_sent_on': cfg.digest_last_sent_on,
             'digest_last_error': cfg.digest_last_error,
+            'service_enabled': cfg.service_enabled,
+            'service_recipients': cfg.service_recipients,
+            'service_reminder_km': cfg.service_reminder_km,
+            'service_hour': cfg.service_hour,
+            'service_minute': cfg.service_minute,
+            'service_last_sent_on': cfg.service_last_sent_on,
+            'service_last_error': cfg.service_last_error,
         }
 
     def get(self, request):
@@ -247,12 +254,23 @@ class ReportConfigView(APIView):
 
     def patch(self, request):
         cfg = ReportConfig.get()
-        for field in ('enabled', 'digest_enabled'):
+        for field in ('enabled', 'digest_enabled', 'service_enabled'):
             if field in request.data:
                 setattr(cfg, field, bool(request.data[field]))
         if 'recipients' in request.data:
             cfg.recipients = request.data['recipients']
-        for field, top in (('send_hour', 23), ('send_minute', 59), ('digest_hour', 23), ('digest_minute', 59)):
+        if 'service_recipients' in request.data:
+            cfg.service_recipients = request.data['service_recipients'] or ''
+        if 'service_reminder_km' in request.data:
+            try:
+                km = int(request.data['service_reminder_km'])
+            except (TypeError, ValueError):
+                km = 0
+            if not 1 <= km <= 50000:
+                return Response({'error': 'Reminder distance must be 1-50,000 km.'}, status=400)
+            cfg.service_reminder_km = km
+        for field, top in (('send_hour', 23), ('send_minute', 59), ('digest_hour', 23), ('digest_minute', 59),
+                           ('service_hour', 23), ('service_minute', 59)):
             if field in request.data:
                 try:
                     value = int(request.data[field])
@@ -263,6 +281,21 @@ class ReportConfigView(APIView):
                 setattr(cfg, field, value)
         cfg.save()
         return Response(self._data(cfg))
+
+
+class ServiceReminderPreviewView(APIView):
+    """Today's service reminder email as HTML, without sending or marking anything."""
+    permission_classes = [IsAuthenticated, IsAdminUser]
+
+    def get(self, request):
+        from django.http import HttpResponse
+        from django.utils import timezone
+        from apps.preventive import reminders
+        cfg = ReportConfig.get()
+        today = timezone.localdate()
+        data = reminders.collect(today, cfg.service_reminder_km)
+        return HttpResponse(reminders.build_html(data, today, cfg.service_reminder_km),
+                            content_type='text/html; charset=utf-8')
 
 
 class DepartmentViewSet(viewsets.ModelViewSet):

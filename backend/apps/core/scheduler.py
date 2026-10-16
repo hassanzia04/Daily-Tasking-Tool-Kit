@@ -60,9 +60,17 @@ def _send_expiry_digest(today):
     return result + (f' (failed: {"; ".join(failed)})' if failed else '')
 
 
+def _send_service_reminders(today):
+    from apps.preventive import reminders
+    cfg = ReportConfig.get()
+    return reminders.send(today, cfg.service_recipient_list(), cfg.service_reminder_km)
+
+
 JOBS = [
     Job('daily_report', '', 'enabled', 'send_hour', 'send_minute', _send_daily_report),
     Job('expiry_digest', 'digest_', 'digest_enabled', 'digest_hour', 'digest_minute', _send_expiry_digest),
+    Job('service_reminders', 'service_', 'service_enabled', 'service_hour', 'service_minute',
+        _send_service_reminders),
 ]
 
 

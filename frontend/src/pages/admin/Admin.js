@@ -1,11 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import {
   Table, Button, Drawer, Form, Input, Switch, Space, Popconfirm,
-  Tag, message, Tabs, TimePicker, Select,
+  Tag, message, Tabs, TimePicker, Select, InputNumber,
 } from 'antd';
 import { PlusOutlined, EditOutlined, DeleteOutlined, UserOutlined, MailOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
-import { getUsers, createUser, updateUser, deleteUser, getReportConfig, updateReportConfig } from '../../api/admin';
+import {
+  getUsers, createUser, updateUser, deleteUser, getReportConfig, updateReportConfig, previewServiceReminders,
+} from '../../api/admin';
 import { fetchAllPages } from '../../api/pagination';
 import { colors } from '../../theme';
 
@@ -345,6 +347,11 @@ const EmailReportTab = () => {
       send_time: dayjs().hour(data.send_hour).minute(data.send_minute).second(0),
       digest_enabled: data.digest_enabled,
       digest_time: dayjs().hour(data.digest_hour).minute(data.digest_minute).second(0),
+      service_enabled: data.service_enabled,
+      service_recipients: data.service_recipients
+        ? data.service_recipients.split(',').map(r => r.trim()).filter(Boolean) : [],
+      service_reminder_km: data.service_reminder_km,
+      service_time: dayjs().hour(data.service_hour).minute(data.service_minute).second(0),
     });
     setStatus(data);
   };
@@ -367,6 +374,11 @@ const EmailReportTab = () => {
         digest_enabled: values.digest_enabled,
         digest_hour: values.digest_time.hour(),
         digest_minute: values.digest_time.minute(),
+        service_enabled: values.service_enabled,
+        service_recipients: (values.service_recipients || []).join(','),
+        service_reminder_km: values.service_reminder_km,
+        service_hour: values.service_time.hour(),
+        service_minute: values.service_time.minute(),
       });
       apply(res.data);
       message.success('Email settings saved');
@@ -388,7 +400,7 @@ const EmailReportTab = () => {
   return (
     <div style={{ maxWidth: 520 }}>
       <p style={{ color: colors.textSecondary, marginBottom: 20, fontSize: 13 }}>
-        Both emails are sent automatically once a day at the times below (Oman time) — no server setup needed.
+        These emails are sent automatically once a day at the times below (Oman time) — no server setup needed.
         If the mail server is unreachable, sending is retried every 15 minutes the same day.
       </p>
 
@@ -420,6 +432,37 @@ const EmailReportTab = () => {
         <Form.Item name="digest_time" label={label('Send at (Oman time)')} rules={[{ required: true, message: 'Required' }]}>
           <TimePicker format="HH:mm" minuteStep={5} style={{ width: '100%' }} />
         </Form.Item>
+
+        <div style={{ borderTop: `1px solid ${colors.border}`, margin: '24px 0 8px' }} />
+        {heading('Service Reminders (Maintenance Plan)', status.service_last_sent_on, status.service_last_error)}
+        <p style={{ color: colors.textSecondary, fontSize: 12, marginTop: -4 }}>
+          A truck is listed once when it comes within the distance below of its next service, then every day
+          once it is past it, until the service is recorded. Covers every department in the plan.
+          Skipped on days with nothing to report. Send it after the daily IVMS km refresh (05:00 by default).
+        </p>
+        <Form.Item name="service_enabled" label={label('Send automatically')} valuePropName="checked">
+          <Switch checkedChildren="On" unCheckedChildren="Off" />
+        </Form.Item>
+        <Form.Item
+          name="service_recipients"
+          label={label('Recipients')}
+          help={<span style={{ color: colors.textSecondary, fontSize: 12 }}>Press Enter after each email address</span>}
+        >
+          <Select mode="tags" tokenSeparators={[',', ' ']} placeholder="e.g. workshop.manager@company.com" open={false} suffixIcon={null} />
+        </Form.Item>
+        <Form.Item name="service_reminder_km" label={label('Remind when the next service is within (km)')}
+          rules={[{ required: true, message: 'Required' }]}>
+          <InputNumber min={1} max={50000} step={100} style={{ width: '100%' }}
+            formatter={v => (v ? `${v}`.replace(/\B(?=(\d{3})+(?!\d))/g, ',') : '')}
+            parser={v => (v || '').replace(/[^\d]/g, '')} />
+        </Form.Item>
+        <Form.Item name="service_time" label={label('Send at (Oman time)')} rules={[{ required: true, message: 'Required' }]}>
+          <TimePicker format="HH:mm" minuteStep={5} style={{ width: '100%' }} />
+        </Form.Item>
+        <Button style={{ marginBottom: 16 }} onClick={() => previewServiceReminders()
+          .catch(() => message.error('Could not build the preview'))}>
+          Preview today's email
+        </Button>
 
         <Form.Item>
           <Button type="primary" htmlType="submit" loading={saving}>Save Settings</Button>

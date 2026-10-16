@@ -19,7 +19,7 @@ from . import sync
 from .importer import import_sheet
 from .models import (
     OdometerReading, OneOffJob, OneOffJobStatus, PreventiveSettings, ServicePlan,
-    ServiceRecord, TelematicsBackfill, TelematicsReading, TelematicsUnit, TruckSettings,
+    ServiceRecord, ServiceReminderSent, TelematicsBackfill, TelematicsReading, TelematicsUnit, TruckSettings,
 )
 from .plan import build_plan, estimate_km, next_service, pm_trucks, status_for
 from .telematics import IvmsVehicle
@@ -633,6 +633,13 @@ class MatchingTests(PlanFixtures):
         self.assertEqual({t.id for t in trucks}, set(linked))
         self.assertEqual([u['name'] for u in unmatched], ['9999 ZZ'])
 
+    def test_same_plate_written_twice_links_the_plan_truck(self):
+        old = self.truck('6589DS', department=self.other)      # left behind, plan off
+        plan_truck = self.truck('6589 DS')                      # in the plan
+        linked, _ = sync.link_units(self.provider(), [self.iv('77', '6589DS')])
+        self.assertIn(plan_truck.id, linked)
+        self.assertNotIn(old.id, linked)
+
     def test_plate_in_description(self):
         truck = self.truck('8042DS')
         linked, _ = sync.link_units(self.provider(), [
@@ -814,6 +821,117 @@ def tracking_sheet():
     wb.save(out)
     out.seek(0)
     return out
+
+
+class ServiceReminderTests(PlanFixtures):
+    """Due within 1,000 km → listed once. Overdue → listed every day until serviced."""
+
+    def setUp(self):
+        super().setUp()
+        from apps.core.models import ReportConfig
+        self.cfg = ReportConfig.get()
+        self.cfg.service_recipients = 'workshop@example.com, hod@example.com'
+        self.cfg.save()
+        served = TODAY - timedelta(days=10)
+        self.due = self.truck('154HK', workshop=self.al_noor)       # 800 km to 140K
+        self.service(self.due, 120000, served, 119865)
+        OdometerReading.objects.create(vehicle=self.due, reading_date=TODAY, odometer_km=139200)
+        self.late = self.truck('247DK')                             # 500 km past 140K
+        self.service(self.late, 120000, served, 120100)
+        OdometerReading.objects.create(vehicle=self.late, reading_date=TODAY, odometer_km=140500)
+        self.fine = self.truck('867BA')                             # 10,000 km to go
+        self.service(self.fine, 120000, served, 120050)
+        OdometerReading.objects.create(vehicle=self.fine, reading_date=TODAY, odometer_km=130000)
+
+    def send(self, day=TODAY):
+        from .reminders import send
+        return send(day, self.cfg.service_recipient_list(), self.cfg.service_reminder_km)
+
+    def test_collect(self):
+        from .reminders import collect
+        data = collect(TODAY, 1000)
+        self.assertEqual([r['reg_no'] for r in data['due']], ['154HK'])
+        self.assertEqual([r['reg_no'] for r in data['overdue']], ['247DK'])
+        self.assertEqual([r['reg_no'] for r in collect(TODAY, 15000)['due']], ['154HK', '867BA'])
+
+    def test_reminder_once_overdue_every_day(self):
+        from django.core import mail
+        note = self.send()
+        self.assertIn('1 overdue, 1 due soon', note)
+        self.assertEqual(len(mail.outbox), 1)
+        email = mail.outbox[0]
+        self.assertEqual(email.to, ['workshop@example.com', 'hod@example.com'])
+        self.assertIn('1 overdue, 1 due within 1,000 km', email.subject)
+        html = email.alternatives[0][0]
+        self.assertIn('154HK', html)
+        self.assertIn('Al Noor Garage', html)
+        self.assertIn('800 km to go', html)
+        self.assertIn('500 km over', html)
+        self.assertNotIn('867BA', html)
+
+        # Next day: the overdue truck again, the reminded one not
+        self.send(TODAY + timedelta(days=1))
+        html = mail.outbox[1].alternatives[0][0]
+        self.assertIn('247DK', html)
+        self.assertNotIn('154HK', html)
+
+    def test_servicing_stops_the_warning_and_next_service_reminds_again(self):
+        from django.core import mail
+        self.send()
+        self.service(self.late, 140000, TODAY, 140500)
+        self.assertEqual(self.send(TODAY + timedelta(days=1)), 'nothing to report')
+        self.assertEqual(len(mail.outbox), 1)
+        # 154HK now gets serviced too and later nears 160K — a fresh reminder
+        self.service(self.due, 140000, TODAY, 139900)
+        OdometerReading.objects.create(vehicle=self.due, reading_date=TODAY, odometer_km=159500)
+        self.send(TODAY + timedelta(days=2))
+        self.assertIn('154HK', mail.outbox[-1].alternatives[0][0])
+
+    def test_failed_send_is_retried_with_the_same_trucks(self):
+        from django.core import mail
+        with mock.patch('apps.preventive.reminders.send_mail', side_effect=OSError('SMTP down')):
+            with self.assertRaises(OSError):
+                self.send()
+        self.send()
+        self.assertIn('154HK', mail.outbox[0].alternatives[0][0])
+
+    def test_no_recipients_or_nothing_due(self):
+        from django.core import mail
+        from .reminders import send
+        self.assertIn('no recipients', send(TODAY, [], 1000))
+        OdometerReading.objects.filter(vehicle__in=[self.due, self.late]).delete()
+        self.assertEqual(self.send(), 'nothing to report')
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_worker_sends_it_at_the_set_time(self):
+        from django.core import mail
+        from apps.core.scheduler import run_due_jobs
+        self.cfg.service_hour, self.cfg.enabled, self.cfg.digest_enabled = 6, False, False
+        self.cfg.save()
+        early = timezone.make_aware(datetime.combine(TODAY, datetime.min.time())) + timedelta(hours=5)
+        self.assertNotIn('service_reminders', run_due_jobs(early))
+        outcome = run_due_jobs(early + timedelta(hours=2))
+        self.assertIn('sent to 2 recipient(s)', outcome['service_reminders'])
+        self.assertNotIn('service_reminders', run_due_jobs(early + timedelta(hours=3)))
+        self.assertEqual(len(mail.outbox), 1)
+
+    def test_settings_and_preview_are_admin_only(self):
+        admin = User.objects.create_superuser('admin', 'a@x.com', 'pw')
+        client = self.client_for(admin)
+        res = client.patch('/api/admin/report-config/', {
+            'service_recipients': 'a@x.com', 'service_reminder_km': 1500, 'service_hour': 7}, format='json')
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual((res.data['service_reminder_km'], res.data['service_hour']), (1500, 7))
+        self.assertEqual(client.patch('/api/admin/report-config/', {'service_reminder_km': 0},
+                                      format='json').status_code, 400)
+        res = client.get('/api/admin/service-reminders/preview/')
+        self.assertEqual(res.status_code, 200)
+        self.assertIn('247DK', res.content.decode())
+        self.assertFalse(ServiceReminderSent.objects.exists())        # preview marks nothing
+        for user in (self.hod, self.ops, self.garage):
+            self.assertEqual(self.client_for(user).get('/api/admin/service-reminders/preview/').status_code, 403)
+            self.assertEqual(self.client_for(user).patch('/api/admin/report-config/', {
+                'service_recipients': 'me@x.com'}, format='json').status_code, 403)
 
 
 class ImportExportTests(PlanFixtures):

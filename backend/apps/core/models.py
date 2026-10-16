@@ -112,6 +112,19 @@ class ReportConfig(models.Model):
     digest_last_attempt_at = models.DateTimeField(null=True, blank=True)
     digest_last_error = models.TextField(blank=True, default='')
 
+    # Maintenance plan service reminders — one email covering every department,
+    # so only admins pick who gets it
+    service_enabled = models.BooleanField(default=True)
+    service_recipients = models.TextField(
+        blank=True, default='', help_text='Comma-separated emails for service reminders')
+    service_reminder_km = models.PositiveIntegerField(
+        default=1000, help_text='Remind once when a truck is this close to its next service')
+    service_hour = models.PositiveSmallIntegerField(default=6)
+    service_minute = models.PositiveSmallIntegerField(default=0)
+    service_last_sent_on = models.DateField(null=True, blank=True)
+    service_last_attempt_at = models.DateTimeField(null=True, blank=True)
+    service_last_error = models.TextField(blank=True, default='')
+
     class Meta:
         verbose_name = 'Report Configuration'
 
@@ -122,6 +135,9 @@ class ReportConfig(models.Model):
 
     def recipient_list(self):
         return [r.strip() for r in self.recipients.split(',') if r.strip()]
+
+    def service_recipient_list(self):
+        return [r.strip() for r in self.service_recipients.split(',') if r.strip()]
 
 
 class Calendar(models.Model):

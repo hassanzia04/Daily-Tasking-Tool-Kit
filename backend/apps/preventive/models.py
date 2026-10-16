@@ -233,6 +233,18 @@ class ServiceRecord(models.Model):
         ]
 
 
+class ServiceReminderSent(models.Model):
+    """A truck was reminded about this service — the reminder goes out once;
+    after that only the daily overdue warning repeats."""
+    vehicle = models.ForeignKey(
+        'fleet.Vehicle', on_delete=models.CASCADE, related_name='service_reminders')
+    milestone_km = models.PositiveIntegerField()
+    sent_on = models.DateField()
+
+    class Meta:
+        unique_together = ['vehicle', 'milestone_km']
+
+
 class OneOffJob(models.Model):
     """Fleet-wide job done once per truck, e.g. Cruise Control Deactivation."""
     name = models.CharField(max_length=150, unique=True)

@@ -4,7 +4,7 @@ from django.conf import settings
 from django.conf.urls.static import static
 from apps.core.views import (
     LoginView, LogoutView, MeView, ChangePasswordView,
-    UserListView, UserDetailView, ReportConfigView,
+    UserListView, UserDetailView, ReportConfigView, ServiceReminderPreviewView,
 )
 
 urlpatterns = [
@@ -16,6 +16,7 @@ urlpatterns = [
     path('api/admin/users/', UserListView.as_view()),
     path('api/admin/users/<int:pk>/', UserDetailView.as_view()),
     path('api/admin/report-config/', ReportConfigView.as_view()),
+    path('api/admin/service-reminders/preview/', ServiceReminderPreviewView.as_view()),
     path('api/core/', include('apps.core.urls')),
     path('api/fleet/', include('apps.fleet.urls')),
     path('api/drivers/', include('apps.drivers.urls')),
