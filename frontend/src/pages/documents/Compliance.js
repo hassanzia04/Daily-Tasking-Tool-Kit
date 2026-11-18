@@ -91,7 +91,7 @@ const Compliance = () => {
   const rows = useMemo(() => data.rows
     .filter((r) => !onlyProblems || r.worst < 2)
     .filter((r) => !focus || Object.values(r.cells).some((c) => matches(c.status)))
-    .filter((r) => !q || r.label.toLowerCase().includes(q.toLowerCase()))
+    .filter((r) => !q || [r.label, r.owner_name, r.owner_phone].some((v) => v && v.toLowerCase().includes(q.toLowerCase())))
     .sort((a, b) => a.worst - b.worst || a.label.localeCompare(b.label)),
   [data, onlyProblems, focus, q]); // eslint-disable-line
 
@@ -130,6 +130,10 @@ const Compliance = () => {
   const exportExcel = () => {
     const out = rows.map((r) => {
       const line = { [kind === 'driver' ? 'Driver' : 'Vehicle']: r.label, Department: r.department, OPAL: r.opal ? 'Yes' : '' };
+      if (showOwner) {
+        line['Owner/Driver'] = r.owner_name || '';
+        line['Phone Number'] = r.owner_phone || '';
+      }
       data.types.forEach((t) => {
         const c = r.cells[t.id];
         if (!c) return;
@@ -169,6 +173,11 @@ const Compliance = () => {
     );
   };
 
+  // Owner/Driver columns for trucks and trailers in departments that record them
+  const showOwner = kind !== 'driver' && !!data.owner_details;
+  const OWNER_WIDTH = 150 + 130;
+  const dash = <span style={{ color: colors.textSecondary }}>—</span>;
+
   const columns = [
     {
       title: kind === 'driver' ? 'Driver' : 'Vehicle',
@@ -190,6 +199,20 @@ const Compliance = () => {
         </div>
       ),
     },
+    ...(showOwner ? [
+      {
+        title: <span style={{ fontSize: 11 }}>Owner/Driver</span>,
+        dataIndex: 'owner_name',
+        width: 150,
+        render: (t) => (t ? <span style={{ color: colors.textPrimary, fontSize: 12 }}>{t}</span> : dash),
+      },
+      {
+        title: <span style={{ fontSize: 11 }}>Phone Number</span>,
+        dataIndex: 'owner_phone',
+        width: 130,
+        render: (t) => (t ? <span style={{ color: colors.textPrimary, fontSize: 12, whiteSpace: 'nowrap' }}>{t}</span> : dash),
+      },
+    ] : []),
     ...data.types.map((t) => ({
       title: <Tooltip title={t.opal_only ? 'OPAL only' : 'Required for all'}>
         <span style={{ fontSize: 11 }}>{t.name}{t.opal_only ? ' ◆' : ''}</span>
@@ -261,7 +284,7 @@ const Compliance = () => {
       <Row justify="space-between" align="middle" style={{ marginBottom: 10 }} gutter={[8, 8]}>
         <Col>
           <Space wrap>
-            <Input.Search allowClear placeholder={kind === 'driver' ? 'Search driver' : 'Search plate'}
+            <Input.Search allowClear placeholder={kind === 'driver' ? 'Search driver' : data.owner_details ? 'Search plate or owner' : 'Search plate'}
               style={{ width: 200 }} onChange={(e) => setQ(e.target.value)} />
             <Space size={6}>
               <Switch size="small" checked={onlyProblems} onChange={setOnlyProblems} />
@@ -293,7 +316,7 @@ const Compliance = () => {
         rowKey={(r) => `${r.kind}-${r.id}`}
         loading={loading}
         size="small"
-        scroll={{ x: 190 + data.types.length * 112 }}
+        scroll={{ x: 190 + (showOwner ? OWNER_WIDTH : 0) + data.types.length * 112 }}
         pagination={{ pageSize: 50, showTotal: (t) => `${t} ${kind === 'driver' ? 'drivers' : 'vehicles'}`, showSizeChanger: false }}
       />
 

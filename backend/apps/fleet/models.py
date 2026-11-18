@@ -77,6 +77,10 @@ class Vehicle(models.Model):
     # Change it through the transfer action, never directly.
     department = models.ForeignKey(
         'core.Department', on_delete=models.PROTECT, related_name='vehicles')
+    # Owner of the vehicle (e.g. a subcontractor) — only used in departments with
+    # owner_details on. "Driver" is part of the title, not a link to Drivers.
+    owner_name = models.CharField(max_length=150, blank=True, default='')
+    owner_phone = models.CharField(max_length=30, blank=True, default='')
     # Retired (sold, scrapped, left): set by an admin through the retire action.
     # Records stay; from this date it is out of operations, compliance and plans.
     retired_on = models.DateField(null=True, blank=True)

@@ -62,7 +62,13 @@ const CSV_COLUMNS = [
   { key: "year", label: "Year", required: true, hint: "e.g. 2020" },
   { key: "opal_certified", label: "OPAL Certified", hint: "true / false" },
   { key: "department", label: "Department", hint: "Blank = default department" },
+  { key: "owner_name", label: "Owner/Driver", hint: "optional; departments with owner details on" },
+  { key: "owner_phone", label: "Phone Number", hint: "optional, e.g. +968 9123 4567" },
 ];
+
+const CSV_NOTE =
+  "A Reg No that already exists is not created again: its Owner/Driver and Phone Number are " +
+  "filled in or changed from the file (blank cells leave them as they are). Other columns are ignored for it.";
 
 const { Option } = Select;
 
@@ -138,6 +144,13 @@ const Vehicles = () => {
   const opTrucks = trucks.filter((v) => v.department_logs_operations && !v.retired_on);
   const opTrailers = trailers.filter((v) => v.department_logs_operations && !v.retired_on);
 
+  // Owner/Driver columns: shown when the department on screen (or any of them) records owner details
+  const ownerDetailsOn = departmentFilter
+    ? !!departments.find((d) => d.id === departmentFilter)?.owner_details
+    : departments.some((d) => d.owner_details);
+  const formDepartment = Form.useWatch("department", form);
+  const formOwnerDetails = !!departments.find((d) => d.id === formDepartment)?.owner_details;
+
   // Filtered lookup options by selected vehicle type
   const filteredMakes = makes.filter((m) => m.vehicle_type === formType);
   const filteredConfigs = configs.filter((c) => c.vehicle_type === formType);
@@ -176,6 +189,9 @@ const Vehicles = () => {
   const handleSave = async (values) => {
     setSaving(true);
     try {
+      if (formOwnerDetails) {
+        values = { ...values, owner_name: values.owner_name ?? "", owner_phone: values.owner_phone ?? "" };
+      }
       if (editing) {
         await updateVehicle(editing.id, values);
       } else {
@@ -338,6 +354,21 @@ const Vehicles = () => {
         </span>
       ),
     },
+    ...(ownerDetailsOn ? [
+      {
+        title: "Owner/Driver",
+        dataIndex: "owner_name",
+        key: "owner_name",
+        sorter: (a, b) => (a.owner_name || "").localeCompare(b.owner_name || ""),
+        render: (t, r) => (r.department_owner_details && t) || <span style={{ color: colors.textSecondary }}>—</span>,
+      },
+      {
+        title: "Phone Number",
+        dataIndex: "owner_phone",
+        key: "owner_phone",
+        render: (t, r) => (r.department_owner_details && t) || <span style={{ color: colors.textSecondary }}>—</span>,
+      },
+    ] : []),
     {
       title: "",
       key: "actions",
@@ -597,6 +628,7 @@ const Vehicles = () => {
       <CsvUploadModal
         title="Upload Vehicles"
         columns={CSV_COLUMNS}
+        note={CSV_NOTE}
         onUpload={handleBulkUpload}
         open={uploadOpen}
         onClose={() => setUploadOpen(false)}
@@ -724,6 +756,16 @@ const Vehicles = () => {
                 ))}
             </Select>
           </Form.Item>
+          {formOwnerDetails && (
+            <>
+              <Form.Item name="owner_name" label="Owner/Driver" extra="Optional — can be added later.">
+                <Input placeholder="e.g. Al Noor Transport / Ahmed Al Balushi" maxLength={150} />
+              </Form.Item>
+              <Form.Item name="owner_phone" label="Phone Number">
+                <Input placeholder="e.g. +968 9123 4567" maxLength={30} />
+              </Form.Item>
+            </>
+          )}
         </Form>
       </Drawer>
 

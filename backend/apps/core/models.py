@@ -19,6 +19,10 @@ class Department(models.Model):
         default=False,
         help_text="Trucks in this department appear in the preventive maintenance plan",
     )
+    owner_details = models.BooleanField(
+        default=False,
+        help_text='Trucks and trailers record an Owner/Driver name and phone number (e.g. subcontracted vehicles)',
+    )
     is_default = models.BooleanField(
         default=False,
         help_text='Used for new drivers/vehicles when no department is given (e.g. CSV uploads)',
