@@ -34,6 +34,8 @@ class VehicleSerializer(serializers.ModelSerializer):
     department_name = serializers.CharField(source='department.name', read_only=True)
     department_logs_operations = serializers.BooleanField(
         source='department.logs_operations', read_only=True)
+    department_owner_details = serializers.BooleanField(
+        source='department.owner_details', read_only=True)
     retired_by_name = serializers.CharField(source='retired_by.username', read_only=True, default=None)
 
     class Meta:
@@ -44,7 +46,27 @@ class VehicleSerializer(serializers.ModelSerializer):
         read_only_fields = ['retired_on', 'retired_reason', 'retired_by']
 
     def validate(self, data):
-        return validate_department(self, data)
+        data = validate_department(self, data)
+        return validate_owner_details(self.instance, data)
+
+
+OWNER_FIELDS = ('owner_name', 'owner_phone')
+
+
+def validate_owner_details(instance, data):
+    """Owner/Driver and phone can only be filled in for departments that have
+    owner details on. Values already stored stay when it is turned off."""
+    for field in OWNER_FIELDS:
+        if field in data:
+            data[field] = (data[field] or '').strip()
+    department = data.get('department') or (instance.department if instance else None)
+    changed = [f for f in OWNER_FIELDS
+               if data.get(f) and data[f] != getattr(instance, f, '')]
+    if changed and department is not None and not department.owner_details:
+        raise serializers.ValidationError({
+            changed[0]: f'{department.name} does not record owner/driver details. '
+                        'Turn it on in Masters → Departments first.'})
+    return data
 
 
 class TruckTrailerPairingSerializer(serializers.ModelSerializer):

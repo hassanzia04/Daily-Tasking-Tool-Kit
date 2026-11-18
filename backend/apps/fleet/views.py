@@ -5,8 +5,9 @@ from apps.core.permissions import OPERATIONS_PERMISSIONS
 from apps.core.scoping import Scope
 from apps.core.viewsets import DepartmentScopedMixin, resolve_department_name
 from .models import VehicleMake, VehicleConfig, VehicleSubType, Vehicle, TruckTrailerPairing
+from apps.documents.matching import normalize_plate
 from .serializers import (
-    VehicleMakeSerializer, VehicleConfigSerializer, VehicleSubTypeSerializer,
+    OWNER_FIELDS, VehicleMakeSerializer, VehicleConfigSerializer, VehicleSubTypeSerializer,
     VehicleSerializer, TruckTrailerPairingSerializer,
 )
 
@@ -72,10 +73,37 @@ class VehicleViewSet(DepartmentScopedMixin, viewsets.ModelViewSet):
         rows = request.data
         if not isinstance(rows, list):
             return Response({'error': 'Expected a list'}, status=400)
-        created = 0
+        created = updated = 0
         errors = []
+        # Existing vehicles are matched on the plate (154HK = 154 HK = 154/HK)
+        everywhere = {}
+        for vid, reg in Vehicle.objects.values_list('id', 'reg_no'):
+            everywhere.setdefault(normalize_plate(reg), []).append(vid)
+        mine = set(self.scope_by_department(Vehicle.objects.all()).values_list('id', flat=True))
         for i, row in enumerate(rows):
             row = dict(row)
+            for field in OWNER_FIELDS:
+                row[field] = str(row.get(field) or '').strip()
+            matches = everywhere.get(normalize_plate(row.get('reg_no')), []) if row.get('reg_no') else []
+            if matches:
+                # Already on file: only the owner details are filled in or changed
+                reg = str(row.get('reg_no')).strip()
+                if len(matches) > 1 or matches[0] not in mine:
+                    errors.append({'row': i + 1, 'message': f'Reg No "{reg}" already exists'})
+                    continue
+                values = {f: row[f] for f in OWNER_FIELDS if row[f]}
+                if not values:
+                    errors.append({'row': i + 1, 'message': f'Reg No "{reg}" already exists — '
+                                   'only Owner/Driver and Phone Number can be updated by upload'})
+                    continue
+                ser = VehicleSerializer(Vehicle.objects.get(id=matches[0]), data=values,
+                                        partial=True, context={'request': request})
+                if ser.is_valid():
+                    ser.save()
+                    updated += 1
+                else:
+                    errors.append({'row': i + 1, 'message': error_text(ser.errors)})
+                continue
             # Accept both 'vehicle_type' (CSV template name) and 'type' (model field name)
             raw = row.pop('vehicle_type', row.pop('type', '')).lower()
             v_type = 'truck' if raw in ('truck', 'trucks') else 'trailer' if raw in (
@@ -120,11 +148,19 @@ class VehicleViewSet(DepartmentScopedMixin, viewsets.ModelViewSet):
                     row['opal_certified']).lower() in ('true', '1', 'yes')
             ser = VehicleSerializer(data=row, context={'request': request})
             if ser.is_valid():
-                ser.save()
+                vehicle = ser.save()
+                everywhere.setdefault(normalize_plate(vehicle.reg_no), []).append(vehicle.id)
+                mine.add(vehicle.id)
                 created += 1
             else:
-                errors.append({'row': i + 1, 'message': str(ser.errors)})
-        return Response({'created': created, 'errors': errors})
+                errors.append({'row': i + 1, 'message': error_text(ser.errors)})
+        return Response({'created': created, 'updated': updated, 'errors': errors})
+
+
+def error_text(errors):
+    """{'owner_name': ['...']} → 'owner_name: ...'"""
+    return '; '.join(f"{field}: {' '.join(str(m) for m in msgs) if isinstance(msgs, list) else msgs}"
+                     for field, msgs in errors.items())
 
 
 # Use of select_related for joining truck trialer pairs

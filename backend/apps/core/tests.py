@@ -674,3 +674,102 @@ class ScheduledEmailTests(DepartmentFixtures):
                          (7, 15, False))
         self.assertEqual(client.patch('/api/admin/report-config/', {'digest_hour': 24},
                                       format='json').status_code, 400)
+
+
+class OwnerDetailsTests(DepartmentFixtures):
+    """Owner/Driver and phone on trucks/trailers, for departments that turn it on."""
+
+    def setUp(self):
+        super().setUp()
+        self.subcon_dept = Department.objects.create(name='Subcon Fleet', owner_details=True)
+        self.url = '/api/fleet/vehicles/bulk/'
+
+    def row(self, reg_no, department='Subcon Fleet', **extra):
+        return {'vehicle_type': 'truck', 'reg_no': reg_no, 'make': 'Shacman', 'config': '6x4',
+                'year': 2024, 'department': department, **extra}
+
+    def test_upload_creates_with_owner_details_optional(self):
+        res = self.client_for(self.hod).post(self.url, [
+            self.row('101 AB', owner_name='Al Noor Transport', owner_phone='+968 9123 4567'),
+            self.row('102 AB'),
+        ], format='json')
+        self.assertEqual(res.data, {'created': 2, 'updated': 0, 'errors': []})
+        v = Vehicle.objects.get(reg_no='101 AB')
+        self.assertEqual((v.owner_name, v.owner_phone), ('Al Noor Transport', '+968 9123 4567'))
+        self.assertEqual(Vehicle.objects.get(reg_no='102 AB').owner_name, '')
+
+    def test_upload_refuses_owner_details_where_turned_off(self):
+        res = self.client_for(self.hod).post(self.url, [
+            self.row('103 AB', department='General Transport', owner_name='Someone')], format='json')
+        self.assertEqual(res.data['created'], 0)
+        self.assertIn('does not record owner/driver details', res.data['errors'][0]['message'])
+        self.assertFalse(Vehicle.objects.filter(reg_no='103 AB').exists())
+
+    def test_upload_updates_existing_vehicle_owner_only(self):
+        truck = self.truck('154 HK', self.subcon_dept)
+        truck.owner_phone = '+968 9000 0000'
+        truck.save()
+        # Plate matched however it is written; other columns ignored; blank phone keeps the old one
+        res = self.client_for(self.hod).post(self.url, [
+            {'reg_no': '154HK', 'vehicle_type': 'truck', 'year': 1999, 'owner_name': 'Ahmed Al Balushi',
+             'owner_phone': ''}], format='json')
+        self.assertEqual(res.data, {'created': 0, 'updated': 1, 'errors': []})
+        truck.refresh_from_db()
+        self.assertEqual((truck.owner_name, truck.owner_phone, truck.year),
+                         ('Ahmed Al Balushi', '+968 9000 0000', 2025))
+
+    def test_upload_existing_vehicle_without_owner_values_is_an_error(self):
+        self.truck('154 HK', self.subcon_dept)
+        res = self.client_for(self.hod).post(self.url, [self.row('154 HK')], format='json')
+        self.assertEqual(res.data['updated'], 0)
+        self.assertIn('already exists', res.data['errors'][0]['message'])
+
+    def test_upload_cannot_touch_another_departments_vehicle(self):
+        other = Department.objects.create(name='Other Subcon', owner_details=True)
+        truck = self.truck('154 HK', other)
+        UserProfile.objects.filter(user=self.project_user).first().departments.add(self.subcon_dept)
+        res = self.client_for(self.project_user).post(self.url, [
+            self.row('154 HK', owner_name='Hijack')], format='json')
+        self.assertEqual(res.data['updated'], 0)
+        truck.refresh_from_db()
+        self.assertEqual(truck.owner_name, '')
+
+    def test_edit_form_rules(self):
+        truck = self.truck('154 HK', self.subcon_dept)
+        client = self.client_for(self.hod)
+        res = client.patch(f'/api/fleet/vehicles/{truck.id}/', {'owner_name': ' Owner Co ', 'owner_phone': '99'},
+                           format='json')
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data['owner_name'], 'Owner Co')
+        self.assertTrue(res.data['department_owner_details'])
+        # Turned off later: data is kept, other edits still work, new owner values are refused
+        self.subcon_dept.owner_details = False
+        self.subcon_dept.save()
+        res = client.patch(f'/api/fleet/vehicles/{truck.id}/', {'year': 2023}, format='json')
+        self.assertEqual(res.status_code, 200, res.data)
+        res = client.patch(f'/api/fleet/vehicles/{truck.id}/', {'owner_name': 'New Owner'}, format='json')
+        self.assertEqual(res.status_code, 400)
+        truck.refresh_from_db()
+        self.assertEqual(truck.owner_name, 'Owner Co')
+        # Clearing is always allowed
+        res = client.patch(f'/api/fleet/vehicles/{truck.id}/', {'owner_name': ''}, format='json')
+        self.assertEqual(res.status_code, 200, res.data)
+
+    def test_compliance_view_shows_owner_columns_only_where_on(self):
+        on = self.truck('154 HK', self.subcon_dept)
+        on.owner_name, on.owner_phone = 'Owner Co', '+968 9123 4567'
+        on.save()
+        off = self.truck('155 HK')
+        off.owner_name = 'Stored while off'
+        off.save()
+        client = self.client_for(self.hod)
+        data = client.get('/api/documents/dashboard/', {'kind': 'truck'}).data
+        self.assertTrue(data['owner_details'])
+        rows = {r['label']: r for r in data['rows']}
+        self.assertEqual((rows['154 HK']['owner_name'], rows['154 HK']['owner_phone']),
+                         ('Owner Co', '+968 9123 4567'))
+        self.assertEqual(rows['155 HK']['owner_name'], '')
+        data = client.get('/api/documents/dashboard/', {'kind': 'truck', 'department': self.gt.id}).data
+        self.assertFalse(data['owner_details'])
+        data = client.get('/api/documents/dashboard/', {'kind': 'driver'}).data
+        self.assertFalse(data['owner_details'])

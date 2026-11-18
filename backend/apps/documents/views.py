@@ -441,11 +441,24 @@ class ComplianceDashboardView(APIView):
                 'opal': bool(a.opal_certified or a.department.opal_only),
                 'worst': row['worst'], 'cells': cells,
             })
+            # Owner/Driver details only for departments that have them turned on
+            if row['kind'] != 'driver':
+                shown = a.department.owner_details
+                out[-1].update({
+                    'owner_details': shown,
+                    'owner_name': a.owner_name if shown else '',
+                    'owner_phone': a.owner_phone if shown else '',
+                })
+        # Show the Owner/Driver columns when any department on screen uses them
+        owner_departments = Department.objects.filter(owner_details=True, is_active=True)
+        if ids is not None:
+            owner_departments = owner_departments.filter(id__in=ids)
         return Response({
             'types': [{'id': t.id, 'name': t.name, 'opal_only': t.opal_only, 'mandatory': t.mandatory}
                       for t in types],
             'rows': out,
             'summary': summary,
+            'owner_details': kind != 'driver' and owner_departments.exists(),
         })
 
 

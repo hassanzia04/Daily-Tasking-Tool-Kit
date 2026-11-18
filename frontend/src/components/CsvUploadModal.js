@@ -27,8 +27,8 @@ function parseCSV(text) {
   });
 }
 
-// columns: [{ key, label, required?, hint? }]
-const CsvUploadModal = ({ title, columns, onUpload, open, onClose }) => {
+// columns: [{ key, label, required?, hint? }]   note: optional extra explanation under the columns
+const CsvUploadModal = ({ title, columns, note, onUpload, open, onClose }) => {
   const [rows, setRows] = useState(null);
   const [uploading, setUploading] = useState(false);
   const [result, setResult] = useState(null);
@@ -148,6 +148,9 @@ const CsvUploadModal = ({ title, columns, onUpload, open, onClose }) => {
                 </div>
               ))}
             </div>
+            {note && (
+              <Text style={{ color: colors.textSecondary, fontSize: 12, display: 'block', marginTop: 10 }}>{note}</Text>
+            )}
           </div>
 
           {/* Step 2: Upload */}
@@ -204,6 +207,11 @@ const CsvUploadModal = ({ title, columns, onUpload, open, onClose }) => {
             <Text style={{ color: colors.textPrimary, fontSize: 18, fontWeight: 700 }}>
               {result.created} record{result.created !== 1 ? 's' : ''} created
             </Text>
+            {result.updated > 0 && (
+              <Text style={{ color: colors.textSecondary, fontSize: 14, display: 'block', marginTop: 4 }}>
+                {result.updated} existing record{result.updated !== 1 ? 's' : ''} updated
+              </Text>
+            )}
           </div>
           {result.errors?.length > 0 && (
             <div>

@@ -99,6 +99,13 @@ const Departments = () => {
       width: 100,
       render: v => yes(v, 'Plan on', 'purple'),
     },
+    {
+      title: 'Owner/Driver',
+      dataIndex: 'owner_details',
+      key: 'owner_details',
+      width: 110,
+      render: v => yes(v, 'Owner details', 'cyan'),
+    },
     { title: 'Default', dataIndex: 'is_default', key: 'is_default', width: 80, render: v => yes(v, 'Default', 'green') },
     { title: 'Drivers', dataIndex: 'driver_count', key: 'driver_count', width: 80 },
     { title: 'Vehicles', dataIndex: 'vehicle_count', key: 'vehicle_count', width: 80 },
@@ -187,6 +194,14 @@ const Departments = () => {
             label="Preventive maintenance plan"
             valuePropName="checked"
             extra="On: this department's trucks appear in the maintenance plan (service schedule, km tracking)."
+          >
+            <Switch />
+          </Form.Item>
+          <Form.Item
+            name="owner_details"
+            label="Owner/Driver details"
+            valuePropName="checked"
+            extra="On: trucks and trailers here record an Owner/Driver name and phone number (e.g. subcontracted vehicles), shown on the Vehicles list and the Trucks/Trailers documents view."
           >
             <Switch />
           </Form.Item>

@@ -41,6 +41,7 @@ MARKERS = [
     '9999 ZZ', '8888 ZY', 'Bravo Onlyone', '99887766', 'Bravo Ops', '4321.5', '5555.5',
     'Bravo gearbox', 'Bravo sick note', 'Bravo leave', 'Bravo override reason', 'DOCB-777',
     'bravo-scan', 'Bravo plan comment', 'Bravo service note', 'Bravo reading note', 'Bravo IVMS unit',
+    'Bravo Owner Co', '7711 9922',
 ]
 
 PDF = (b'%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj 2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>'
@@ -74,8 +75,10 @@ class TwoDepartments(TestCase):
         self.media = override_settings(PRIVATE_MEDIA_ROOT=self.tmp)
         self.media.enable()
 
-        self.alpha = Department.objects.create(name='Alpha Ops', logs_operations=True, preventive_maintenance=True)
-        self.bravo = Department.objects.create(name='Bravo Ops', logs_operations=True, preventive_maintenance=True)
+        self.alpha = Department.objects.create(name='Alpha Ops', logs_operations=True, preventive_maintenance=True,
+                                               owner_details=True)
+        self.bravo = Department.objects.create(name='Bravo Ops', logs_operations=True, preventive_maintenance=True,
+                                               owner_details=True)
 
         self.hod = User.objects.create_user('hod', password='pw')
         UserProfile.objects.create(user=self.hod, role='hod')
@@ -116,6 +119,8 @@ class TwoDepartments(TestCase):
         self.a_truck, self.a_trailer = truck('1111 AA', self.alpha), trailer('2222 AB', self.alpha)
         self.a_driver = driver('Alpha Person', '11223344', self.alpha)
         self.b_truck, self.b_trailer = truck('9999 ZZ', self.bravo), trailer('8888 ZY', self.bravo)
+        self.b_truck.owner_name, self.b_truck.owner_phone = 'Bravo Owner Co', '+968 7711 9922'
+        self.b_truck.save()
         self.b_driver = driver('Bravo Onlyone', '99887766', self.bravo)
 
         # Alpha's own records — the positive control
@@ -546,6 +551,13 @@ class WriteIsolationTests(TwoDepartments):
             'reg_no': '7777 XX', 'make': 'Shacman', 'vehicle_type': 'truck', 'config': '6x4',
             'year': 2025, 'department': 'Bravo Ops'}])
         self.assertFalse(Vehicle.objects.filter(reg_no='7777 XX', department=self.bravo).exists())
+        # Owner details of a Bravo truck can't be changed by upload, and the reply reveals nothing of it
+        res = self.post('/api/fleet/vehicles/bulk/', [{
+            'reg_no': '9999ZZ', 'vehicle_type': 'truck', 'owner_name': 'Hijacker', 'owner_phone': '1'}])
+        self.assertEqual(res.data['updated'], 0)
+        self.assertNotIn('Bravo Owner Co', str(res.data))
+        self.b_truck.refresh_from_db()
+        self.assertEqual(self.b_truck.owner_name, 'Bravo Owner Co')
         res = self.post('/api/drivers/drivers/bulk/', [{
             'civil_id': '55555555', 'full_name': 'New Person', 'date_of_birth': '1990-01-01',
             'nationality': 'Omani', 'date_of_hire': '2024-01-01', 'department': 'Bravo Ops'}])
