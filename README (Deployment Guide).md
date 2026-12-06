@@ -161,8 +161,10 @@ For trucks on CueTrans IVMS (Bahwan CyberTek) instead of MiX, also add:
 
 A truck listed by both (moved from one system to the other) goes to the one
 that reported most recently — it switches only when the other is more than a
-day newer, so it never flips back and forth. CueTrans has no trip history, so
-its trucks build up km readings from the first daily refresh onwards.
+day newer, so it never flips back and forth. For CueTrans trucks the CueTrans
+odometer is taken as the current km and compared with the last service — no
+manual reading is needed (one entered anyway overrides it). MiX trucks count
+km driven since the last recorded km, as MiX odometers differ from dashboards.
 
 Without these, trucks use service entries and manual km readings only. MiX
 vehicles are matched to trucks by registration as letters + digits
