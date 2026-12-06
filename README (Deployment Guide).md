@@ -154,6 +154,16 @@ Truck km comes from the IVMS: the `worker` container refreshes it once a day
 - MIX_API_URL — default `https://api-fmweb.om.mixtelematics.com/WebServices`
 - MIX_TIME_ZONE — zone MiX reports trip times in, default `UTC`
 
+For trucks on CueTrans IVMS (Bahwan CyberTek) instead of MiX, also add:
+- CUETRANS_API_KEY — the `api_key` from the CueTrans API document
+- CUETRANS_USERNAME, CUETRANS_PASSWORD — the CueTrans login
+- CUETRANS_API_URL — default `https://api.cuetrans.com/ivms.api`
+
+A truck listed by both (moved from one system to the other) goes to the one
+that reported most recently — it switches only when the other is more than a
+day newer, so it never flips back and forth. CueTrans has no trip history, so
+its trucks build up km readings from the first daily refresh onwards.
+
 Without these, trucks use service entries and manual km readings only. MiX
 vehicles are matched to trucks by registration as letters + digits
 (4451 MS = 4451-MS = 4451/MS = 4451MS).
