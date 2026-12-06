@@ -21,6 +21,12 @@ class IvmsVehicle:
     last_trip_at: Optional[datetime]   # timezone-aware
 
 
+# Providers whose odometer is taken as the truck's dashboard km: the plan uses it
+# as the current km and compares it with the last service. Other providers'
+# odometers are only trusted for km driven between two of their own readings.
+DASHBOARD_ODOMETER_PROVIDERS = {'cuetrans'}
+
+
 class ProviderError(Exception):
     pass
 

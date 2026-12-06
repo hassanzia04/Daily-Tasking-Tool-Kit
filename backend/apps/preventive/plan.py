@@ -15,6 +15,7 @@ from .models import (
     FIRST_SERVICE, OdometerReading, OneOffJob, OneOffJobStatus, PreventiveSettings,
     ServicePlan, ServiceRecord, TelematicsReading, milestone_label,
 )
+from .telematics import DASHBOARD_ODOMETER_PROVIDERS
 
 AVERAGE_OVER_DAYS = 30
 
@@ -90,11 +91,35 @@ def _ivms_latest(vehicle, unit):
             .order_by('-reading_date').first())
 
 
+def _direct_km(out, vehicle, unit, anchor, latest):
+    """CueTrans-style units: the IVMS odometer is the current km.
+
+    A manual reading still wins — km after it counts from it (km driven since,
+    per the IVMS) — so a user can correct a unit that is off. A service or manual
+    reading newer than the IVMS's last report is used as is. Returns True when
+    `out` is filled in."""
+    if anchor is not None and anchor['date'] > latest.reading_date:
+        return False                      # caller uses the newer recorded km
+    if anchor is not None and anchor['kind'] == 'reading':
+        base = _ivms_reading_on(vehicle, unit, anchor['date'])
+        if base is not None:
+            return False                  # caller counts from the manual reading
+    km = int(latest.odometer_km)
+    if anchor is not None and km < anchor['km']:
+        out.update(km=anchor['km'], as_of=anchor['date'], warning=(
+            f"{unit.get_provider_display()} odometer ({km:,} km on {latest.reading_date:%d %b %Y}) is "
+            f"below the last recorded km ({anchor['km']:,}) — check the unit, or enter a current reading."))
+        return True
+    out.update(km=km, as_of=latest.reading_date, ivms_direct=True,
+               ivms_km_since=km - anchor['km'] if anchor is not None else None)
+    return True
+
+
 def estimate_km(vehicle, services, readings):
-    """{'km', 'as_of', 'anchor', 'ivms_km_since', 'ivms_provider', 'warning', 'avg_km_per_day'}"""
+    """{'km', 'as_of', 'anchor', 'ivms_km_since', 'ivms_direct', 'ivms_provider', 'warning', 'avg_km_per_day'}"""
     anchor = latest_anchor(services, readings)
     unit = _unit(vehicle)
-    out = {'km': None, 'as_of': None, 'anchor': anchor, 'ivms_km_since': None,
+    out = {'km': None, 'as_of': None, 'anchor': anchor, 'ivms_km_since': None, 'ivms_direct': False,
            'ivms_provider': unit.get_provider_display() if unit else None,
            'warning': '', 'avg_km_per_day': None}
     latest = _ivms_latest(vehicle, unit) if unit else None
@@ -106,6 +131,10 @@ def estimate_km(vehicle, services, readings):
             driven = float(latest.odometer_km - month_ago.odometer_km)
             if driven >= 0:
                 out['avg_km_per_day'] = round(driven / days)
+
+    if latest is not None and unit.provider in DASHBOARD_ODOMETER_PROVIDERS:
+        if _direct_km(out, vehicle, unit, anchor, latest):
+            return out
 
     if anchor is None:
         if latest is not None:
@@ -247,6 +276,7 @@ def build_plan(trucks, today):
             'current_as_of': est['as_of'],
             'anchor': est['anchor'],
             'ivms_km_since': est['ivms_km_since'],
+            'ivms_direct': est['ivms_direct'],
             'ivms_provider': est['ivms_provider'],
             'avg_km_per_day': est['avg_km_per_day'],
             'warning': est['warning'],
