@@ -26,6 +26,9 @@ class ProviderError(Exception):
 
 
 def configured_providers():
-    """Providers whose credentials are set in the environment."""
+    """Providers whose credentials are set in the environment. A truck listed by
+    two of them goes to the one that reported most recently (sync.link_all)."""
+    from .cuetrans import CueTransProvider
     from .mix import MixProvider
-    return [p for p in [MixProvider.from_settings()] if p is not None]
+    providers = [MixProvider.from_settings(), CueTransProvider.from_settings()]
+    return [p for p in providers if p is not None]

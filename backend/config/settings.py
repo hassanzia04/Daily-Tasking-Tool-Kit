@@ -118,6 +118,11 @@ MIX_USERNAME = env('MIX_USERNAME', default='')
 MIX_PASSWORD = env('MIX_PASSWORD', default='')
 MIX_ORGANISATION_ID = env('MIX_ORGANISATION_ID', default='')
 MIX_TIME_ZONE = env('MIX_TIME_ZONE', default='UTC')   # zone MiX trip times are reported in
+# CueTrans IVMS (Bahwan CyberTek) — trucks not on MiX. Leave CUETRANS_USERNAME empty to skip.
+CUETRANS_API_URL = env('CUETRANS_API_URL', default='https://api.cuetrans.com/ivms.api')
+CUETRANS_API_KEY = env('CUETRANS_API_KEY', default='')
+CUETRANS_USERNAME = env('CUETRANS_USERNAME', default='')
+CUETRANS_PASSWORD = env('CUETRANS_PASSWORD', default='')
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
