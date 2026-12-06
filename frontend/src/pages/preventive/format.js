@@ -13,6 +13,11 @@ export const fmtKm = (km) => (km === null || km === undefined ? '—' : Number(k
 
 // How the current km was worked out, in words
 export const kmBasis = (t) => {
+  if (t.ivms_direct) {
+    // CueTrans: its odometer is the current km
+    const odo = `${t.ivms_provider} odometer on ${fmtDate(t.current_as_of)}: ${fmtKm(t.current_km)} km`;
+    return t.anchor ? `${odo} (${fmtKm(t.ivms_km_since)} km since ${t.anchor.label} on ${fmtDate(t.anchor.date)})` : odo;
+  }
   if (!t.anchor) return t.current_km === null ? 'No km recorded yet.' : t.warning;
   const parts = [`${t.anchor.label} on ${fmtDate(t.anchor.date)}: ${fmtKm(t.anchor.km)} km`];
   if (t.ivms_km_since !== null && t.ivms_km_since !== undefined) {

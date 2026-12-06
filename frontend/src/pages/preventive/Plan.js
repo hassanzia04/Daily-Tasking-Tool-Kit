@@ -126,7 +126,7 @@ const Plan = () => {
         const status = t.status === 'no_plan' || remaining == null ? t.status
           : remaining < 0 ? 'overdue' : remaining <= d.due_soon_km ? 'due_soon' : 'ok';
         return {
-          ...t, current_km: km, current_as_of: today, warning: '', ivms_km_since: null,
+          ...t, current_km: km, current_as_of: today, warning: '', ivms_km_since: null, ivms_direct: false,
           anchor: { kind: 'reading', date: today, km, label: 'Manual reading' },
           next_service: next, status,
         };
@@ -481,7 +481,8 @@ const Plan = () => {
 
       <div style={{ ...muted, marginTop: 8 }}>
         <InfoCircleOutlined /> Current km = the last dashboard km recorded (service or manual reading) plus the km
-        the IVMS has logged since. Due soon = within {fmtKm(data?.due_soon_km)} km.
+        the IVMS has logged since; for CueTrans trucks, the CueTrans odometer itself (a manual reading still
+        overrides it). Due soon = within {fmtKm(data?.due_soon_km)} km.
         {data?.last_sync_at && ` IVMS last refreshed ${dayjs(data.last_sync_at).format('DD.MM.YYYY HH:mm')}.`}
       </div>
 

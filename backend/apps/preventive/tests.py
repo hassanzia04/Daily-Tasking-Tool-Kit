@@ -615,6 +615,81 @@ class ValidationTests(PlanFixtures):
         self.assertIn('check the reading', str(res.data))
 
 
+class CueTransDirectKmTests(PlanFixtures):
+    """CueTrans: its odometer is the current km, compared with the last service.
+    MiX keeps counting km driven since the last recorded km."""
+
+    def cue(self, truck):
+        return TelematicsUnit.objects.create(vehicle=truck, provider='cuetrans', external_id='124_1')
+
+    def cue_km(self, truck, day, km):
+        return TelematicsReading.objects.create(
+            vehicle=truck, provider='cuetrans', unit_id='124_1', reading_date=day, odometer_km=Decimal(km))
+
+    def est(self, truck):
+        truck = pm_trucks().get(pk=truck.pk)
+        return estimate_km(truck, list(truck.service_records.all()), list(truck.odometer_readings.all()))
+
+    def test_old_service_compared_with_cuetrans_odometer(self):
+        truck = self.truck('7961MR')
+        self.cue(truck)
+        self.service(truck, 160000, TODAY - timedelta(days=60), 159800)
+        self.cue_km(truck, TODAY, 181200)          # first CueTrans reading is today
+        est = self.est(truck)
+        self.assertEqual((est['km'], est['as_of'], est['warning']), (181200, TODAY, ''))
+        self.assertTrue(est['ivms_direct'])
+        self.assertEqual(est['ivms_km_since'], 181200 - 159800)
+        row = build_plan(pm_trucks().filter(pk=truck.pk), TODAY)['trucks'][0]
+        self.assertEqual(row['next_service']['milestone_km'], 180000)
+        self.assertEqual(row['status'], 'overdue')
+
+    def test_no_service_uses_odometer_without_warning(self):
+        truck = self.truck('7961MR')
+        self.cue(truck)
+        self.cue_km(truck, TODAY, 166963)
+        est = self.est(truck)
+        self.assertEqual((est['km'], est['warning']), (166963, ''))
+
+    def test_odometer_below_last_service_keeps_service_km(self):
+        truck = self.truck('7961MR')
+        self.cue(truck)
+        self.service(truck, 160000, TODAY - timedelta(days=10), 159800)
+        self.cue_km(truck, TODAY, 150000)
+        est = self.est(truck)
+        self.assertEqual(est['km'], 159800)
+        self.assertIn('below the last recorded km', est['warning'])
+
+    def test_manual_reading_overrides_and_counts_on(self):
+        truck = self.truck('7961MR')
+        self.cue(truck)
+        self.service(truck, 160000, TODAY - timedelta(days=60), 159800)
+        self.cue_km(truck, TODAY - timedelta(days=5), 175000)
+        OdometerReading.objects.create(vehicle=truck, reading_date=TODAY - timedelta(days=5),
+                                       odometer_km=172000, entered_by=self.ops)
+        self.cue_km(truck, TODAY, 175900)
+        est = self.est(truck)
+        self.assertEqual(est['km'], 172000 + 900)
+        self.assertFalse(est['ivms_direct'])
+
+    def test_newer_service_than_last_report(self):
+        truck = self.truck('3034DK')
+        self.cue(truck)
+        self.cue_km(truck, TODAY - timedelta(days=150), 198763)   # unit silent since
+        self.service(truck, 200000, TODAY - timedelta(days=3), 200100)
+        est = self.est(truck)
+        self.assertEqual((est['km'], est['as_of']), (200100, TODAY - timedelta(days=3)))
+
+    def test_mix_unchanged(self):
+        truck = self.truck('4451MS')
+        self.unit(truck)
+        self.service(truck, 120000, TODAY - timedelta(days=20), 120313)
+        self.ivms(truck, TODAY - timedelta(days=20), 389000)
+        self.ivms(truck, TODAY, 390500)
+        est = self.est(truck)
+        self.assertEqual(est['km'], 120313 + 1500)
+        self.assertFalse(est['ivms_direct'])
+
+
 class MatchingTests(PlanFixtures):
 
     def provider(self):
