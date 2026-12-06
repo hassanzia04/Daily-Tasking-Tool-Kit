@@ -276,7 +276,7 @@ class SyncNowView(APIView):
 
     def post(self, request):
         if not configured_providers():
-            raise ValidationError({'error': 'No IVMS provider is configured (MIX_* settings in .env).'})
+            raise ValidationError({'error': 'No IVMS provider is configured (MIX_* or CUETRANS_* settings in .env).'})
         PreventiveSettings.get()
         PreventiveSettings.objects.filter(pk=1).update(sync_requested_at=timezone.now())
         return Response({'detail': 'Refresh requested — km update within a minute or two.'},

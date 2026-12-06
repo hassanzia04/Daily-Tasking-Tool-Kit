@@ -131,6 +131,7 @@ class TruckSettings(models.Model):
 
 TELEMATICS_PROVIDERS = [
     ('mix', 'MiX Telematics'),
+    ('cuetrans', 'CueTrans IVMS'),
 ]
 
 

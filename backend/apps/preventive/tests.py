@@ -23,6 +23,8 @@ from .models import (
 )
 from .plan import build_plan, estimate_km, next_service, pm_trucks, status_for
 from .telematics import IvmsVehicle
+from .telematics import configured_providers
+from .telematics.cuetrans import CueTransProvider
 from .telematics.mix import MixProvider, trip_odometer_is_start
 
 TODAY = date.today()
@@ -788,6 +790,154 @@ class MixProviderTests(TestCase):
     @override_settings(MIX_USERNAME='', MIX_PASSWORD='', MIX_ORGANISATION_ID='')
     def test_not_configured(self):
         self.assertIsNone(MixProvider.from_settings())
+
+
+CUETRANS_LIVE = {
+    'error': None, 'isError': False,
+    'data': [
+        {'ownerId': 'NA', 'ownerName': 'Al Madina Logistics', 'driverCivilId': 'NA', 'driverName': 'NoResource',
+         'vehicleId': '124_103', 'vehiclePlateNo': '7963 MR', 'vehicleChassisNo': 'JHDSH1EF391S11364',
+         'vehicleType': 'HCV, HINO, GH8JLSA 4X2', 'status': 'ON', 'speed': 0, 'heading': 174.0,
+         'lastUpdate': 1783961100000, 'odometer': 51800, 'location': '23.6711998, 57.9726361'},
+        {'vehicleId': '124_104', 'vehiclePlateNo': '3034 DK', 'vehicleType': 'HCV, HINO', 'status': 'OFF',
+         'lastUpdate': None, 'odometer': 0},
+        {'vehicleId': 'NA', 'vehiclePlateNo': '1111 XX', 'odometer': 5},
+    ],
+}
+
+
+class CueTransProviderTests(TestCase):
+
+    def provider(self, *replies):
+        p = CueTransProvider('https://cue.example/ivms.api/', 'KEY', 'hse@example.com', 'pw')
+        p.session = mock.Mock()
+        p.session.post.side_effect = [mock.Mock(status_code=200, json=mock.Mock(return_value=r))
+                                      for r in replies]
+        return p
+
+    def test_vehicles(self):
+        p = self.provider({'loginToken': 'TOKEN'}, CUETRANS_LIVE)
+        vehicles = p.fetch_vehicles()
+        self.assertEqual([v.external_id for v in vehicles], ['124_103', '124_104'])
+        first, second = vehicles
+        self.assertEqual(first.registration, '7963 MR')
+        self.assertEqual(first.odometer_km, 51800.0)
+        self.assertEqual(first.last_trip_at, datetime.fromtimestamp(1783961100, tz=dt_timezone.utc))
+        self.assertIsNone(second.odometer_km)
+        self.assertIsNone(second.last_trip_at)
+
+        login, live = p.session.post.call_args_list
+        self.assertEqual(login.args[0], 'https://cue.example/ivms.api/getIVMSLoginToken')
+        self.assertEqual(login.kwargs['params'], {'api_key': 'KEY'})
+        self.assertEqual(login.kwargs['json'], {'userName': 'hse@example.com', 'password': 'pw'})
+        self.assertEqual(live.args[0], 'https://cue.example/ivms.api/getIVMSLiveStatus')
+        self.assertEqual(live.kwargs['json'], {'loginToken': 'TOKEN'})
+
+    def test_login_failure(self):
+        p = self.provider({'loginToken': None})
+        with self.assertRaisesMessage(Exception, 'login failed'):
+            p.fetch_vehicles()
+
+    def test_api_error(self):
+        p = self.provider({'loginToken': 'TOKEN'}, {'isError': True, 'error': 'Invalid token', 'data': None})
+        with self.assertRaisesMessage(Exception, 'Invalid token'):
+            p.fetch_vehicles()
+
+    def test_gateway_error_object(self):
+        # What the live gateway returns (HTTP 403) for a missing or wrong api_key
+        p = CueTransProvider('https://cue.example/ivms.api', 'KEY', 'u', 'pw')
+        p.session = mock.Mock()
+        p.session.post.return_value = mock.Mock(status_code=403, json=mock.Mock(return_value={
+            'error': {'code': 'API_KEY_MISSING', 'message': 'No api_key was supplied.'}}))
+        with self.assertRaisesMessage(Exception, 'CueTrans getIVMSLoginToken: No api_key was supplied.'):
+            p.fetch_vehicles()
+
+    def test_network_error_hides_api_key(self):
+        import requests
+        p = CueTransProvider('https://cue.example/ivms.api', 'SECRETKEY', 'u', 'pw')
+        p.session = mock.Mock()
+        p.session.post.side_effect = requests.ConnectionError('https://cue.example/?api_key=SECRETKEY')
+        with self.assertRaises(Exception) as ctx:
+            p.fetch_vehicles()
+        self.assertNotIn('SECRETKEY', str(ctx.exception))
+
+    @override_settings(CUETRANS_API_KEY='', CUETRANS_USERNAME='', CUETRANS_PASSWORD='')
+    def test_not_configured(self):
+        self.assertIsNone(CueTransProvider.from_settings())
+
+    @override_settings(MIX_USERNAME='u', MIX_PASSWORD='p', MIX_ORGANISATION_ID='1',
+                       CUETRANS_API_KEY='k', CUETRANS_USERNAME='u', CUETRANS_PASSWORD='p')
+    def test_mix_comes_first(self):
+        self.assertEqual([p.code for p in configured_providers()], ['mix', 'cuetrans'])
+
+
+class MultiProviderSyncTests(PlanFixtures):
+    """A truck listed by MiX and CueTrans goes to the one that reported most recently."""
+
+    def make_provider(self, code, name, vehicles, has_history=True):
+        p = mock.Mock()
+        p.code, p.name, p.has_history = code, name, has_history
+        p.fetch_vehicles.return_value = vehicles
+        p.fetch_daily_odometers.return_value = {}
+        return p
+
+    def run_sync(self, mix_vehicles, cue_vehicles):
+        mix = self.make_provider('mix', 'MiX Telematics', mix_vehicles)
+        cue = self.make_provider('cuetrans', 'CueTrans IVMS', cue_vehicles, has_history=False)
+        with mock.patch.object(sync, 'configured_providers', return_value=[mix, cue]):
+            return sync.sync_all(TODAY)
+
+    def test_moved_from_mix_to_cuetrans(self):
+        truck = self.truck('4451MS')
+        now = timezone.now()
+        stale_mix = [IvmsVehicle('M1', '4451 MS', '', True, 1000.0, now - timedelta(days=120))]
+        summary, unmatched = self.run_sync(stale_mix, [IvmsVehicle('124_1', '4451MS', '', True, 9000.0, now)])
+        unit = TelematicsUnit.objects.get(vehicle=truck)
+        self.assertEqual((unit.provider, unit.external_id), ('cuetrans', '124_1'))
+        self.assertEqual(unmatched, [])
+        self.assertIn('MiX Telematics: 0 trucks linked', summary)
+        self.assertIn('CueTrans IVMS: 1 trucks linked', summary)
+        self.assertFalse(TelematicsReading.objects.filter(vehicle=truck, provider='mix').exists())
+
+    def test_moved_from_cuetrans_to_mix_later(self):
+        truck = self.truck('7963MR')
+        now = timezone.now()
+        self.run_sync([], [IvmsVehicle('124_103', '7963 MR', '', True, 51800.0, now - timedelta(days=60))])
+        self.assertEqual(TelematicsUnit.objects.get(vehicle=truck).provider, 'cuetrans')
+        # Months later the truck has MiX; CueTrans still lists its old, silent unit
+        self.run_sync([IvmsVehicle('M9', '7963MR', '', True, 60000.0, now)],
+                      [IvmsVehicle('124_103', '7963 MR', '', True, 51800.0, now - timedelta(days=60))])
+        unit = TelematicsUnit.objects.get(vehicle=truck)
+        self.assertEqual((unit.provider, unit.external_id), ('mix', 'M9'))
+
+    def test_live_on_both_does_not_flip(self):
+        truck = self.truck('4451MS')
+        now = timezone.now()
+        self.run_sync([IvmsVehicle('M1', '4451 MS', '', True, 1000.0, now)],
+                      [IvmsVehicle('124_1', '4451MS', '', True, 9000.0, now - timedelta(hours=3))])
+        self.assertEqual(TelematicsUnit.objects.get(vehicle=truck).provider, 'mix')
+        # Next day CueTrans reported a few hours later than MiX — not enough to switch
+        self.run_sync([IvmsVehicle('M1', '4451 MS', '', True, 1100.0, now)],
+                      [IvmsVehicle('124_1', '4451MS', '', True, 9100.0, now + timedelta(hours=5))])
+        self.assertEqual(TelematicsUnit.objects.get(vehicle=truck).provider, 'mix')
+
+    def test_inactive_unit_gives_way(self):
+        truck = self.truck('4451MS')
+        now = timezone.now()
+        self.run_sync([IvmsVehicle('M1', '4451 MS', '', True, 1000.0, now)], [])
+        self.run_sync([IvmsVehicle('M1', '4451 MS', '', False, 1000.0, now)],
+                      [IvmsVehicle('124_1', '4451MS', '', True, 9000.0, now - timedelta(days=2))])
+        self.assertEqual(TelematicsUnit.objects.get(vehicle=truck).provider, 'cuetrans')
+
+    def test_no_backfill_without_history(self):
+        truck = self.truck('7963MR')
+        self.service(truck, 20000, TODAY - timedelta(days=20), 20100)
+        cue = self.make_provider('cuetrans', 'CueTrans IVMS', [
+            IvmsVehicle('124_103', '7963 MR', '', True, 51800.0, timezone.now())], has_history=False)
+        with mock.patch.object(sync, 'configured_providers', return_value=[cue]):
+            sync.sync_all(TODAY)
+        cue.fetch_daily_odometers.assert_not_called()
+        self.assertFalse(TelematicsBackfill.objects.exists())
 
 
 def tracking_sheet():

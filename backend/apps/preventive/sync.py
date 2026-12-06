@@ -3,6 +3,8 @@
 1. Link each IVMS vehicle to a truck by registration, compared as letters+digits
    (4451MS = 4451 MS = 4451-MS = 4451/MS). If the registration field doesn't
    match, plates written in the description ("OTO - 8042 DS - Volvo") are tried.
+   A truck listed by two providers (moved from MiX to CueTrans or back) goes
+   to the one that reported most recently.
 2. Store each linked unit's latest odometer as the reading for its last trip day.
 3. Backfill: when a truck's latest dashboard km (service or manual reading) is
    from a day we hold no IVMS reading for, fetch that week's trip history once.
@@ -51,53 +53,86 @@ def plate_keys(ivms_vehicle):
     return out
 
 
+SWITCH_AFTER = timedelta(days=1)
+
+
 def _rank(ivms_vehicle):
-    """Prefer the active unit with the most recent trip when two match one truck."""
+    """Prefer the active unit with the most recent report when two match one truck."""
     last = ivms_vehicle.last_trip_at.timestamp() if ivms_vehicle.last_trip_at else 0
     return (ivms_vehicle.active, last)
 
 
-def link_units(provider, ivms_vehicles):
-    """Match IVMS vehicles to trucks. Returns (linked {truck id: IvmsVehicle}, unmatched list)."""
-    # Two trucks written differently ("6589 DS" / "6589DS") are one plate to MiX —
-    # link the one whose department runs the plan
+def _replaces(new, current):
+    """Whether `new` should take the truck from the unit it is linked to now.
+
+    A truck moved between systems (or units) stops reporting on the old one, so
+    the newer report wins — but only when clearly newer, so a truck seen live on
+    two systems at once never flips back and forth."""
+    if new.active != current.active:
+        return new.active
+    if new.last_trip_at is None:
+        return False
+    if current.last_trip_at is None:
+        return True
+    return new.last_trip_at - current.last_trip_at > SWITCH_AFTER
+
+
+def _trucks_by_plate():
+    # Two trucks written differently ("6589 DS" / "6589DS") are one plate to the
+    # IVMS — link the one whose department runs the plan
     same_plate = {}
     for v in Vehicle.objects.filter(type='truck', retired_on__isnull=True).select_related('department'):
         same_plate.setdefault(normalize_plate(v.reg_no), []).append(v)
-    trucks = {
+    return {
         key: max(found, key=lambda v: (v.department.preventive_maintenance, v.department.is_active, v.id))
         for key, found in same_plate.items()
     }
-    best = {}
+
+
+def link_all(fetched):
+    """Match the IVMS vehicles of every provider to trucks, one unit per truck.
+
+    fetched: [(provider, [IvmsVehicle])]. When several units match one truck — a
+    truck moved from MiX to CueTrans (or back) still listed by both, or a unit
+    swap within one system — the most recent report wins (see _replaces).
+    Returns ({provider code: {truck id: IvmsVehicle}}, unmatched list)."""
+    trucks = _trucks_by_plate()
+    current = {u.vehicle_id: (u.provider, u.external_id) for u in TelematicsUnit.objects.all()}
+    candidates = {}
     unmatched = []
-    for iv in ivms_vehicles:
-        truck = None
-        for key in plate_keys(iv):
-            if key in trucks:
-                truck = trucks[key]
-                break
-        if truck is None:
-            if iv.active:
-                unmatched.append({'provider': provider.name, 'id': iv.external_id,
-                                  'name': iv.registration or iv.description})
-            continue
-        if truck.id not in best or _rank(iv) > _rank(best[truck.id][1]):
-            best[truck.id] = (truck, iv)
+    for provider, ivms_vehicles in fetched:
+        for iv in ivms_vehicles:
+            truck = next((trucks[k] for k in plate_keys(iv) if k in trucks), None)
+            if truck is None:
+                if iv.active:
+                    unmatched.append({'provider': provider.name, 'id': iv.external_id,
+                                      'name': iv.registration or iv.description})
+                continue
+            candidates.setdefault(truck.id, (truck, []))[1].append((provider, iv))
 
     linked = {}
     with transaction.atomic():
-        for truck, iv in best.values():
+        for truck, found in candidates.values():
+            provider, iv = max(found, key=lambda c: _rank(c[1]))
+            now = next((c for c in found if (c[0].code, c[1].external_id) == current.get(truck.id)), None)
+            if now is not None and not _replaces(iv, now[1]):
+                provider, iv = now
             # The unit may have moved here from another truck
-            TelematicsUnit.objects.filter(provider=provider.code, external_id=iv.external_id) \
-                .exclude(vehicle=truck).delete()
+            TelematicsUnit.objects.filter(provider=provider.code, external_id=iv.external_id)                 .exclude(vehicle=truck).delete()
             TelematicsUnit.objects.update_or_create(vehicle=truck, defaults={
                 'provider': provider.code, 'external_id': iv.external_id,
                 'external_name': (iv.description or iv.registration)[:200],
                 'last_odometer_km': Decimal(str(round(iv.odometer_km, 1))) if iv.odometer_km else None,
                 'last_trip_at': iv.last_trip_at,
             })
-            linked[truck.id] = iv
+            linked.setdefault(provider.code, {})[truck.id] = iv
     return linked, unmatched
+
+
+def link_units(provider, ivms_vehicles):
+    """One provider's vehicles → (linked {truck id: IvmsVehicle}, unmatched list)."""
+    linked, unmatched = link_all([(provider, ivms_vehicles)])
+    return linked.get(provider.code, {}), unmatched
 
 
 def store_latest(provider, linked):
@@ -179,14 +214,17 @@ def sync_all(today=None):
     today = today or timezone.localdate()
     providers = configured_providers()
     if not providers:
-        return 'skipped — no IVMS provider configured (set MIX_* in .env)', []
-    parts, unmatched = [], []
+        return 'skipped — no IVMS provider configured (set MIX_* or CUETRANS_* in .env)', []
+    # Fetch every provider first: a truck may be listed by more than one
+    fetched = [(provider, provider.fetch_vehicles()) for provider in providers]
+    linked_by, unmatched = link_all(fetched)
+    parts = []
     for provider in providers:
-        ivms_vehicles = provider.fetch_vehicles()
-        linked, missing = link_units(provider, ivms_vehicles)
+        linked = linked_by.get(provider.code, {})
         stored = store_latest(provider, linked)
-        windows, history = backfill(provider, today)
-        unmatched += missing
+        windows = history = 0
+        if getattr(provider, 'has_history', True):
+            windows, history = backfill(provider, today)
         part = f'{provider.name}: {len(linked)} trucks linked, {stored} odometers updated'
         if windows:
             part += f', {history} past readings from {windows} history fetch(es)'

@@ -380,7 +380,7 @@ const IvmsTab = () => {
       {!data.providers.length && (
         <Alert type="info" showIcon style={{ marginBottom: 16 }}
           message="No IVMS provider is connected"
-          description="Add MIX_USERNAME, MIX_PASSWORD and MIX_ORGANISATION_ID to the server .env and restart. Until then, trucks use service entries and manual readings only." />
+          description="Add MIX_USERNAME, MIX_PASSWORD and MIX_ORGANISATION_ID (MiX) and/or CUETRANS_API_KEY, CUETRANS_USERNAME and CUETRANS_PASSWORD (CueTrans) to the server .env and restart. Until then, trucks use service entries and manual readings only." />
       )}
 
       <Descriptions column={1} size="small" bordered labelStyle={{ width: 190 }}>
