@@ -17,7 +17,10 @@ from apps.core.departments import (
 from apps.core.permissions import OperationsAccess, OPERATIONS_PERMISSIONS
 from apps.core.scoping import Scope
 from .driver_status import driver_day_breakdown
-from .models import Trip, Maintenance, Workshop, DriverAttendance, Subcontractor, SubcontractorTrip
+from .models import (
+    Trip, Maintenance, Workshop, DriverAttendance, Subcontractor, SubcontractorTrip,
+    carried_into_q, loaded_on_q, on_road_q,
+)
 from .serializers import (
     TripSerializer, MaintenanceSerializer, WorkshopSerializer,
     DriverAttendanceSerializer, SubcontractorSerializer, SubcontractorTripSerializer,
@@ -26,8 +29,10 @@ from .serializers import (
 # This is using the calculation in the database instead of downstream for performance.
 EFFECTIVE_REVENUE = ExpressionWrapper(
     F('revenue') * F('count'), output_field=DecimalField())
+# Distance fixed on delivery; trips delivered before it was recorded use the route's
 EFFECTIVE_KMS = ExpressionWrapper(
-    F('route__estimated_distance') * F('count'), output_field=DecimalField())
+    Coalesce(F('distance'), F('route__estimated_distance')) * F('count'),
+    output_field=DecimalField())
 
 
 class WorkshopViewSet(viewsets.ModelViewSet):
@@ -74,15 +79,9 @@ class TripViewSet(viewsets.ModelViewSet):
         if params.get('date'):
             date_val = params['date']
             if params.get('include_carry_forward'):
-                # Return trips for this date PLUS delivered trips offloaded on this date
-                # PLUS loading/enroute trips from earlier dates still in progress
-                queryset = queryset.filter(
-                    Q(date=date_val) |
-                    Q(offloading_date=date_val) |
-                    (Q(date__lt=date_val) & Q(
-                        status__in=['loading', 'enroute']))
-                )
-                # Anything not having the above three conditions
+                # Trips loaded on this date PLUS trips from earlier dates that were
+                # still on the road (delivered on this date or later, or not yet)
+                queryset = queryset.filter(on_road_q(date_val))
             else:
                 queryset = queryset.filter(date=date_val)
         if params.get('date_from'):
@@ -208,11 +207,7 @@ class SubcontractorTripViewSet(viewsets.ModelViewSet):
         date = params.get('date')
         if date:
             if params.get('include_carry_forward'):
-                queryset = queryset.filter(
-                    Q(date=date) |
-                    Q(offloading_date=date) |
-                    (Q(date__lt=date) & Q(status__in=['loading', 'enroute']))
-                )
+                queryset = queryset.filter(on_road_q(date))
             else:
                 queryset = queryset.filter(date=date)
         if params.get('date_from'):
@@ -259,19 +254,17 @@ class DailyReportView(APIView):
         mtd_start = report_date.replace(day=1)
 
         # ── AMLS trips ────────────────────────────────────────────────────────
-        # Trips loaded on this date (for loading counts)
+        # Trips loaded on this date (for loading counts) — by date, not current
+        # status, so the figure doesn't drop once the trips move on
         trips = sc.trips().filter(date=report_date)
+        loaded_today = loaded_on_q(report_date)
         trip_counts = trips.aggregate(
-            loaded=Coalesce(Sum('count', filter=Q(status='loading')), 0),
+            loaded=Coalesce(Sum('count', filter=loaded_today), 0),
         )
         amls_loaded = trip_counts['loaded']
 
-        # All active trips for this date — same-day + carry-forward loading/enroute + delivered today
-        active_trips = sc.trips().filter(
-            Q(date=report_date) |
-            (Q(date__lt=report_date) & Q(status__in=['loading', 'enroute'])) |
-            Q(offloading_date=report_date, status='delivery')
-        )
+        # All trips on the road this date — same-day + carried in from earlier dates
+        active_trips = sc.trips().filter(on_road_q(report_date))
         amls_trucks_on_trip = active_trips.values(
             'truck_id').distinct().count()
 
@@ -291,15 +284,11 @@ class DailyReportView(APIView):
         # Today's trips — used for loading counts (same-day logs only)
         subcon_trips = sc.subcon_trips().filter(date=report_date)
         subcon_loaded = subcon_trips.aggregate(
-            loaded=Coalesce(Sum('count', filter=Q(status='loading')), 0),
+            loaded=Coalesce(Sum('count', filter=loaded_today), 0),
         )['loaded']
 
-        # Active subcon trips: same-day + carry-forward loading/enroute + delivered today
-        active_subcon = sc.subcon_trips().filter(
-            Q(date=report_date) |
-            (Q(date__lt=report_date) & Q(status__in=['loading', 'enroute'])) |
-            Q(offloading_date=report_date, status='delivery')
-        )
+        # Subcon trips on the road this date — same-day + carried in from earlier dates
+        active_subcon = sc.subcon_trips().filter(on_road_q(report_date))
         subcon_on_trip = active_subcon.aggregate(
             total=Coalesce(Sum('count'), 0))['total']
 
@@ -469,9 +458,9 @@ class DailyReportView(APIView):
             c_sc_off = sc_offloaded.filter(project__customer_id=cid)
             customer_breakdown.append({
                 'customer':         cname,
-                'amls_loaded':      c_t.filter(status='loading').aggregate(t=Coalesce(Sum('count'), 0))['t'],
+                'amls_loaded':      c_t.filter(loaded_today).aggregate(t=Coalesce(Sum('count'), 0))['t'],
                 'amls_delivered':   c_t_off.aggregate(t=Coalesce(Sum('count'), 0))['t'],
-                'subcon_loaded':    c_sc.filter(status='loading').aggregate(t=Coalesce(Sum('count'), 0))['t'],
+                'subcon_loaded':    c_sc.filter(loaded_today).aggregate(t=Coalesce(Sum('count'), 0))['t'],
                 'subcon_delivered': c_sc_off.aggregate(t=Coalesce(Sum('count'), 0))['t'],
             })
 
@@ -488,7 +477,7 @@ class DailyReportView(APIView):
             sc_off = sc_offloaded.filter(subcontractor_id=sid)
             subcon_breakdown.append({
                 'name':      sname,
-                'loaded':    sc_today.filter(status='loading').aggregate(t=Coalesce(Sum('count'), 0))['t'],
+                'loaded':    sc_today.filter(loaded_today).aggregate(t=Coalesce(Sum('count'), 0))['t'],
                 'delivered': sc_off.aggregate(t=Coalesce(Sum('count'), 0))['t'],
                 'revenue':   float(sc_off.aggregate(r=Coalesce(Sum(EFFECTIVE_REVENUE), Decimal('0')))['r']),
             })
@@ -644,8 +633,7 @@ class MonthlyReportView(APIView):
         avg_vor_per_day = round(total_vor_days / total_days, 1)
 
         month_trip_spans = list(sc.trips().filter(
-            Q(date__gte=month_start, date__lte=month_end) |
-            Q(date__lt=month_start, status__in=['loading', 'enroute'])
+            Q(date__gte=month_start, date__lte=month_end) | carried_into_q(month_start)
         ).values('truck_id', 'driver_id', 'date', 'offloading_date'))
         truck_trip_days = 0
         for day_num in range(1, days_elapsed + 1):
@@ -785,8 +773,7 @@ class MonthlyReportView(APIView):
             subcon_revenue=Coalesce(Sum(EFFECTIVE_REVENUE), Decimal('0')),
         )
         prev_trip_spans = list(sc.trips().filter(
-            Q(date__gte=prev_start, date__lte=prev_end) |
-            Q(date__lt=prev_start, status__in=['loading', 'enroute'])
+            Q(date__gte=prev_start, date__lte=prev_end) | carried_into_q(prev_start)
         ).values('truck_id', 'date', 'offloading_date'))
         prev_truck_trip_days = 0
         for day_num in range(1, prev_compare_day + 1):
@@ -991,8 +978,7 @@ class UtilizationReportView(APIView):
 
         # Trip days per truck (loading date through offloading date, inclusive)
         trip_qs = list(sc.trips().filter(
-            Q(date__gte=month_start, date__lte=month_end) |
-            Q(date__lt=month_start, status__in=['loading', 'enroute'])
+            Q(date__gte=month_start, date__lte=month_end) | carried_into_q(month_start)
         ).values('truck_id', 'date', 'offloading_date'))
         truck_trip_days = set()
         for t in trip_qs:
@@ -1068,8 +1054,7 @@ class UtilizationReportView(APIView):
 
         # Driver trip days (loading date through offloading date, inclusive)
         driver_trip_qs = list(sc.trips().filter(
-            Q(date__gte=month_start, date__lte=month_end) |
-            Q(date__lt=month_start, status__in=['loading', 'enroute'])
+            Q(date__gte=month_start, date__lte=month_end) | carried_into_q(month_start)
         ).values('driver_id', 'date', 'offloading_date'))
         driver_trip_days = set()
         for t in driver_trip_qs:
@@ -1209,11 +1194,7 @@ class DailyAttendanceReportView(APIView):
         )
 
         trip_driver_ids = set(
-            sc.trips().filter(
-                Q(date=report_date) |
-                (Q(date__lt=report_date) & Q(status__in=['loading', 'enroute'])) |
-                Q(offloading_date=report_date, status='delivery')
-            ).values_list('driver_id', flat=True)
+            sc.trips().filter(on_road_q(report_date)).values_list('driver_id', flat=True)
         )
 
         att_map = {
@@ -1347,8 +1328,7 @@ class MonthlyAttendanceReportView(APIView):
 
         # Trip days: {(driver_id, day)} — includes carry-forward trips spanning into this month
         all_month_trips = list(sc.trips().filter(
-            Q(date__gte=month_start, date__lte=month_end) |
-            Q(date__lt=month_start, status__in=['loading', 'enroute'])
+            Q(date__gte=month_start, date__lte=month_end) | carried_into_q(month_start)
         ).values('driver_id', 'date', 'offloading_date'))
 
         trip_days = set()
