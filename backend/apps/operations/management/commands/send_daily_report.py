@@ -4,18 +4,15 @@ from decimal import Decimal
 from django.core.management.base import BaseCommand
 from django.core.mail import send_mail
 from django.conf import settings
-from django.db.models import Sum, Count, Q, F, ExpressionWrapper, DecimalField
+from django.db.models import Sum, Count, Q
 from django.db.models.functions import Coalesce
 
-from apps.operations.models import Trip, SubcontractorTrip, Maintenance
+from apps.operations.models import Trip, SubcontractorTrip, Maintenance, on_road_q
 from apps.fleet.models import Vehicle
 from apps.core.departments import operational_vehicle_ids, operational_driver_ids
 from apps.operations.driver_status import driver_day_breakdown
-
-EFFECTIVE_REVENUE = ExpressionWrapper(
-    F('revenue') * F('count'), output_field=DecimalField())
-EFFECTIVE_KMS = ExpressionWrapper(
-    F('route__estimated_distance') * F('count'), output_field=DecimalField())
+# Same revenue/KM sums as the on-screen reports
+from apps.operations.views import EFFECTIVE_REVENUE, EFFECTIVE_KMS
 
 
 def _vor_ids_on_date(vehicle_type, report_date):
@@ -41,12 +38,8 @@ def build_report_data(report_date):
         delivered=Coalesce(Sum('count'), 0),
     )
 
-    # All active trips for today: same-day + carry-forward loading/enroute + delivered today
-    active_trips = Trip.objects.filter(
-        Q(date=report_date) |
-        (Q(date__lt=report_date) & Q(status__in=['loading', 'enroute'])) |
-        Q(offloading_date=report_date, status='delivery')
-    )
+    # All trips on the road today: same-day + carried in from earlier dates
+    active_trips = Trip.objects.filter(on_road_q(report_date))
 
     subcon_trips = SubcontractorTrip.objects.filter(date=report_date)
     sc_offloaded = SubcontractorTrip.objects.filter(
@@ -56,12 +49,8 @@ def build_report_data(report_date):
     subcon_delivered = sc_offloaded.aggregate(
         delivered=Coalesce(Sum('count'), 0))['delivered']
 
-    # Active subcon trips: same-day + carry-forward + delivered today
-    active_subcon = SubcontractorTrip.objects.filter(
-        Q(date=report_date) |
-        (Q(date__lt=report_date) & Q(status__in=['loading', 'enroute'])) |
-        Q(offloading_date=report_date, status='delivery')
-    )
+    # Subcon trips on the road today: same-day + carried in from earlier dates
+    active_subcon = SubcontractorTrip.objects.filter(on_road_q(report_date))
 
     amls_revenue = delivery_agg['revenue']
     amls_kms = delivery_agg['kms']

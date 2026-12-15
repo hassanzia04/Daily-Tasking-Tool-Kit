@@ -31,7 +31,7 @@ class TripSerializer(serializers.ModelSerializer):
         model = Trip
         fields = '__all__'
         # Multiple read onlys (auto generated)
-        read_only_fields = ['trip_no', 'revenue',
+        read_only_fields = ['trip_no', 'revenue', 'distance',
                             'pairing_mismatch', 'assignment_mismatch', 'logged_by',
                             'compliance_warnings', 'compliance_override']
 

@@ -119,16 +119,18 @@ const TripLogging = () => {
       const failed = [tr, sc, ma, at].filter(r => r.status === 'rejected').length;
       if (failed > 0) message.warning(`${failed} data source(s) failed to load — refresh to retry`);
       const get = (r, fallback = []) => r.status === 'fulfilled' ? (r.value.data.results || r.value.data) : fallback;
-      const trips = get(tr).map(t => ({
-        ...t,
-        _carriedForward: t.date !== ds && t.status !== 'delivery',
-        _deliveredFromPrior: t.date !== ds && t.status === 'delivery',
-      }));
-      const subs = get(sc).map(t => ({
-        ...t,
-        _carriedForward: t.date !== ds && t.status !== 'delivery',
-        _deliveredFromPrior: t.date !== ds && t.status === 'delivery',
-      }));
+      // Carried forward: loaded earlier and still on the road on this date
+      // (including trips since delivered on a later date)
+      const flag = t => {
+        const later = t.status === 'delivery' && !!t.offloading_date && t.offloading_date > ds;
+        return {
+          ...t,
+          _carriedForward: t.date !== ds && (t.status !== 'delivery' || later),
+          _deliveredFromPrior: t.date !== ds && t.status === 'delivery' && !later,
+        };
+      };
+      const trips = get(tr).map(flag);
+      const subs = get(sc).map(flag);
       setSavedTrips(trips);
       setSubconTrips(subs);
       setMaintenanceForDate(get(ma));
@@ -662,6 +664,22 @@ const TripLogging = () => {
   };
 
   // ── Derived sets ─────────────────────────────────────────────────────────
+  // A trip delivered on a later day was still on the road on the day being viewed:
+  // its revenue and delivery count belong to its offloading date, not this page.
+  const pageDs = selectedDate.format('YYYY-MM-DD');
+  const deliveredLater = t => t.status === 'delivery' && !!t.offloading_date && t.offloading_date > pageDs;
+  const deliveredOnPage = t => t.status === 'delivery' && !deliveredLater(t);
+  const deliveredLaterTag = row => deliveredLater(row) && (
+    <Tag color="blue" style={{ fontSize: 10, padding: '0 4px', lineHeight: '16px' }}>
+      Delivered · {dayjs(row.offloading_date).format('DD/MM/YYYY')}
+    </Tag>
+  );
+  // Shown greyed: the amount is counted on the delivery date, not in this page's totals
+  const laterRevenue = (row, val) => (
+    <Tooltip title={`Counted on ${dayjs(row.offloading_date).format('DD/MM/YYYY')}, the delivery date`}>
+      <Text style={{ color: colors.textSecondary }}>{Number(val).toLocaleString()}</Text>
+    </Tooltip>
+  );
   const vorVehicleIds    = new Set(maintenanceForDate.map(m => m.vehicle));
   const unavailAttendIds = new Set(attendanceForDate.filter(a => a.status !== 'idle').map(a => a.driver));
   const onLeaveIdsForDate = new Set(
@@ -690,24 +708,24 @@ const TripLogging = () => {
 
   // Trucks genuinely mid-trip (loading/enroute) — must stay disabled
   const truckIdsActiveOnTrip = new Set(
-    savedTrips.filter(t => t.status !== 'delivery').map(t => t.truck).filter(Boolean)
+    savedTrips.filter(t => !deliveredOnPage(t)).map(t => t.truck).filter(Boolean)
   );
   // Trucks that completed a delivery today with no active loading/enroute trip — selectable with warning
   const truckIdsDeliveredToday = new Set(
     savedTrips
-      .filter(t => t.status === 'delivery')
+      .filter(deliveredOnPage)
       .map(t => t.truck)
       .filter(id => id && !truckIdsActiveOnTrip.has(id))
   );
 
   // Trailers genuinely mid-trip (loading/enroute) — must stay disabled
   const trailerIdsActiveOnTrip = new Set(
-    savedTrips.filter(t => t.status !== 'delivery').map(t => t.trailer).filter(Boolean)
+    savedTrips.filter(t => !deliveredOnPage(t)).map(t => t.trailer).filter(Boolean)
   );
   // Trailers that delivered today — selectable (gold, no warning)
   const trailerIdsDeliveredToday = new Set(
     savedTrips
-      .filter(t => t.status === 'delivery')
+      .filter(deliveredOnPage)
       .map(t => t.trailer)
       .filter(id => id && !trailerIdsActiveOnTrip.has(id))
   );
@@ -737,17 +755,22 @@ const TripLogging = () => {
   const allAMLS   = [...savedTrips, ...draftRows];
   const allSubcon = [...subconTrips, ...subconDrafts];
 
-  const amsDelivered   = allAMLS.filter(t => t.status === 'delivery').reduce((s, t) => s + (t.count || 1), 0);
-  const subDelivered   = allSubcon.filter(t => t.status === 'delivery').reduce((s, t) => s + (t.count || 1), 0);
+  const amsDelivered   = allAMLS.filter(deliveredOnPage).reduce((s, t) => s + (t.count || 1), 0);
+  const subDelivered   = allSubcon.filter(deliveredOnPage).reduce((s, t) => s + (t.count || 1), 0);
   const totalDelivered = amsDelivered + subDelivered;
 
-  const amsRevenue   = savedTrips.filter(t => t.status === 'delivery').reduce((s, t) => s + (parseFloat(t.revenue) || 0) * (t.count || 1), 0);
-  const subRevenue   = subconTrips.filter(t => t.status === 'delivery').reduce((s, t) => s + (parseFloat(t.revenue) || 0) * (t.count || 1), 0);
+  const amsRevenue   = savedTrips.filter(deliveredOnPage).reduce((s, t) => s + (parseFloat(t.revenue) || 0) * (t.count || 1), 0);
+  const subRevenue   = subconTrips.filter(deliveredOnPage).reduce((s, t) => s + (parseFloat(t.revenue) || 0) * (t.count || 1), 0);
   const totalRevenue = amsRevenue + subRevenue;
 
-  const amsLoadingCount    = allAMLS.filter(t => t.status === 'loading').reduce((s, t) => s + (t.count || 1), 0);
-  const subconLoadingCount = allSubcon.filter(t => t.status === 'loading').reduce((s, t) => s + (t.count || 1), 0);
-  const enrouteCount = [...allAMLS, ...allSubcon].filter(t => t.status === 'enroute').length;
+  // Decided by dates, not current status, so a past day's figures don't change later:
+  // loaded = loaded on this day (unless also delivered today);
+  // enroute = loaded on an earlier day and still on the road on this day
+  const loadingOnPage = t => t.date === pageDs && !deliveredOnPage(t);
+  const enrouteOnPage = t => t.date !== pageDs && !deliveredOnPage(t);
+  const amsLoadingCount    = allAMLS.filter(loadingOnPage).reduce((s, t) => s + (t.count || 1), 0);
+  const subconLoadingCount = allSubcon.filter(loadingOnPage).reduce((s, t) => s + (t.count || 1), 0);
+  const enrouteCount = [...allAMLS, ...allSubcon].filter(enrouteOnPage).length;
 
   const vorCount           = vorVehicleIds.size;
   const idleTrucks         = trucks.filter(t => !truckIdsOnTrip.has(t.id) && !vorVehicleIds.has(t.id)).length;
@@ -791,6 +814,7 @@ const TripLogging = () => {
                 Loaded · {row.date}
               </Tag>
             )}
+            {deliveredLaterTag(row)}
           </Space>
         ),
     },
@@ -957,6 +981,7 @@ const TripLogging = () => {
       sorter: (a, b) => ((parseFloat(a.revenue) || 0) * (a.count || 1)) - ((parseFloat(b.revenue) || 0) * (b.count || 1)),
       render: (_, row) => {
         const val = row.status === 'delivery' ? (parseFloat(row.revenue) || 0) * (row.count || 1) : null;
+        if (val && deliveredLater(row)) return laterRevenue(row, val);
         return val ? <Text style={{ color: colors.primary, fontWeight: 600 }}>{Number(val).toLocaleString()}</Text>
           : <Text style={{ color: colors.textSecondary }}>—</Text>;
       },
@@ -1044,6 +1069,7 @@ const TripLogging = () => {
                 Loaded · {row.date}
               </Tag>
             )}
+            {deliveredLaterTag(row)}
           </Space>
         ),
     },
@@ -1144,6 +1170,7 @@ const TripLogging = () => {
       sorter: (a, b) => ((parseFloat(a.revenue) || 0) * (a.count || 1)) - ((parseFloat(b.revenue) || 0) * (b.count || 1)),
       render: (_, row) => {
         const val = row.status === 'delivery' ? (parseFloat(row.revenue) || 0) * (row.count || 1) : null;
+        if (val && deliveredLater(row)) return laterRevenue(row, val);
         return val ? <Text style={{ color: colors.info, fontWeight: 600 }}>{Number(val).toLocaleString()}</Text>
           : <Text style={{ color: colors.textSecondary }}>—</Text>;
       },

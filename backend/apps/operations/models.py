@@ -1,4 +1,26 @@
 from django.db import models, transaction
+from django.db.models import Q
+
+
+# ── Which trips were on the road on a day ─────────────────────────────────────
+# Decided by the trip's dates, not its current status, so a past day still shows
+# the trips that were running then after they have since been delivered.
+
+def carried_into_q(day):
+    """Loaded before `day` and not yet delivered by the start of it (delivered
+    on `day` or later, or still loading/enroute)."""
+    return Q(date__lt=day) & (Q(status__in=['loading', 'enroute']) | Q(offloading_date__gte=day))
+
+
+def on_road_q(day):
+    """Every trip running on `day`: loaded that day, or carried into it."""
+    return Q(date=day) | carried_into_q(day)
+
+
+def loaded_on_q(day):
+    """Loaded on `day`, whatever its status is now — except trips also delivered
+    that same day, which count as delivered instead."""
+    return Q(date=day) & ~Q(status='delivery', offloading_date=day)
 
 
 def generate_trip_no():
@@ -13,6 +35,23 @@ def generate_trip_no():
             last_num = int(last.trip_no.split('-')[-1])
             return f"{prefix}{str(last_num + 1).zfill(4)}"
         return f"{prefix}0001"
+
+
+def snapshot_route(trip, is_new, with_distance):
+    """Revenue (and KMs) are fixed when a trip is delivered. Until then they
+    follow the route's current price; once delivered, later edits to the route
+    never change the trip. Changing the trip's route, or delivering it again
+    after it went back to loading/enroute, takes a fresh snapshot."""
+    if not trip.route_id:
+        return
+    delivered = trip.status == 'delivery'
+    if not is_new:
+        old = type(trip).objects.filter(pk=trip.pk).values('status', 'route_id').first() or {}
+        if delivered and old.get('status') == 'delivery' and old.get('route_id') == trip.route_id:
+            return
+    trip.revenue = trip.route.revenue
+    if with_distance:
+        trip.distance = trip.route.estimated_distance if delivered else None
 
 
 def generate_repair_id():
@@ -61,7 +100,12 @@ class Trip(models.Model):
         'projects.Route', on_delete=models.PROTECT, related_name='trips')
     revenue = models.DecimalField(
         max_digits=10, decimal_places=2,
-        help_text='Snapshot of route revenue at time of logging'
+        help_text='Route revenue, fixed when the trip is delivered'
+    )
+    distance = models.DecimalField(
+        max_digits=8, decimal_places=2, null=True, blank=True,
+        help_text='Route distance (km), fixed when the trip is delivered. '
+                  'Blank on trips delivered before this was recorded — reports use the route distance.'
     )
     count = models.PositiveIntegerField(
         default=1,
@@ -86,9 +130,6 @@ class Trip(models.Model):
         is_new = self.pk is None
         if is_new:
             self.trip_no = generate_trip_no()
-            # snapshotting the revenue
-            if self.route_id:
-                self.revenue = self.route.revenue
             if not self.loading_date:
                 self.loading_date = self.date
             self._handle_pairing()
@@ -96,6 +137,7 @@ class Trip(models.Model):
             # Safeguard for direct delivery loads and to mark the offloading date correctly
         if self.status == 'delivery' and not self.offloading_date:
             self.offloading_date = self.date
+        snapshot_route(self, is_new, with_distance=True)
         super().save(*args, **kwargs)
 
     def _handle_pairing(self):
@@ -323,7 +365,7 @@ class SubcontractorTrip(models.Model):
     )
     revenue = models.DecimalField(
         max_digits=10, decimal_places=2,
-        help_text='Snapshot of route revenue at time of logging'
+        help_text='Route revenue, fixed when the trip is delivered'
     )
     count = models.PositiveIntegerField(default=1)
     status = models.CharField(max_length=20, choices=STATUS_CHOICES)
@@ -334,14 +376,14 @@ class SubcontractorTrip(models.Model):
     updated_at = models.DateTimeField(auto_now=True)
 
     def save(self, *args, **kwargs):
+        is_new = self.pk is None
         if not self.trip_no:
             self.trip_no = generate_subcon_trip_no()
-            if self.route_id:
-                self.revenue = self.route.revenue
             if not self.loading_date:
                 self.loading_date = self.date
         if self.status == 'delivery' and not self.offloading_date:
             self.offloading_date = self.date
+        snapshot_route(self, is_new, with_distance=False)
         super().save(*args, **kwargs)
 
     def __str__(self):
